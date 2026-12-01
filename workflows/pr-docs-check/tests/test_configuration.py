@@ -225,6 +225,27 @@ class WorkflowPolicyTests(unittest.TestCase):
         # workflow_dispatch passes number inputs as strings; workflow_call expects a number.
         self.assertIn("lookback-hours: ${{ fromJSON(inputs.lookback_hours || '168') }}", readme)
 
+    def test_artifacts_survive_rerunning_failed_jobs(self):
+        self.assertNotIn("run_attempt", self.core)
+        uploads = re.findall(r"uses: actions/upload-artifact@\S+\n((?:\s+.+\n)+?)(?=\s*- name:|\S)", self.core)
+        names = sorted(re.search(r"name: (\S+)", upload)[1] for upload in uploads)
+        self.assertEqual(["pr-docs-check-context", "pr-docs-check-workspace"], names)
+        for upload in uploads:
+            self.assertIn("overwrite: true", upload)
+
+    def test_notification_requires_successful_threat_detection(self):
+        notify = self.core_frontmatter.split("    notify-source-pr:\n", 1)[1]
+        first_step = notify.split("      steps:\n", 1)[1].split("        - name: ", 2)[1]
+        self.assertTrue(first_step.startswith("Require successful threat detection"))
+        self.assertIn("DETECTION_RESULT: ${{ needs.detection.result }}", first_step)
+        self.assertIn('!= "success"', first_step)
+
+    def test_orchestrator_discovery_pages_without_a_cap_and_defers_only_eligible_prs(self):
+        self.assertNotIn("--limit", self.orchestrator)
+        self.assertIn('"repos/${repo}/pulls"', self.orchestrator)
+        loop = self.orchestrator.split('for pr in $(jq -r', 1)[1]
+        self.assertLess(loop.index("outcome comment present"), loop.index("max-dispatch reached"))
+
     def test_orchestrator_run_parser_extracts_pull_request_numbers(self):
         jq = shutil.which("jq")
         if jq is None:

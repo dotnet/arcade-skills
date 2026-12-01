@@ -238,23 +238,7 @@ def build_outcome(
         raise OutcomeValidationError(f"Unsupported result: {result!r}.")
     if action not in {"none", "created", "updated", "unchanged"}:
         raise OutcomeValidationError(f"Unsupported docs_pr_action: {action!r}.")
-    summary = str(notification.get("summary") or "").strip()
-    if not summary or len(summary) > 2000:
-        raise OutcomeValidationError("Summary must contain between 1 and 2000 characters.")
-
-    surfaces: list[dict[str, Any]] = []
-    for key, name in (
-        ("conceptual", "Conceptual article"),
-        ("migration", "Migration guidance"),
-        ("breaking_change", "Breaking change"),
-    ):
-        required = notification.get(f"{key}_required")
-        reason = str(notification.get(f"{key}_reason") or "").strip()
-        if not isinstance(required, bool):
-            raise OutcomeValidationError(f"{name} required flag must be a boolean.")
-        if not reason:
-            raise OutcomeValidationError(f"{name} reason must not be empty.")
-        surfaces.append({"name": name, "required": required, "reason": reason})
+    summary, surfaces = _summary_and_surfaces(notification)
 
     create_count = _count(payload, "create_pull_request")
     push_count = _count(payload, "push_to_pull_request_branch")
@@ -423,6 +407,27 @@ def _validate_expected_draft_contract(
     return None
 
 
+def _summary_and_surfaces(notification: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    summary = str(notification.get("summary") or "").strip()
+    if not summary or len(summary) > 2000:
+        raise OutcomeValidationError("Summary must contain between 1 and 2000 characters.")
+
+    surfaces: list[dict[str, Any]] = []
+    for key, name in (
+        ("conceptual", "Conceptual article"),
+        ("migration", "Migration guidance"),
+        ("breaking_change", "Breaking change"),
+    ):
+        required = notification.get(f"{key}_required")
+        reason = str(notification.get(f"{key}_reason") or "").strip()
+        if not isinstance(required, bool):
+            raise OutcomeValidationError(f"{name} required flag must be a boolean.")
+        if not reason:
+            raise OutcomeValidationError(f"{name} reason must not be empty.")
+        surfaces.append({"name": name, "required": required, "reason": reason})
+    return summary, surfaces
+
+
 def validate_preflight(
     payload: Any,
     source_pr_number: int,
@@ -449,6 +454,7 @@ def validate_preflight(
         raise OutcomeValidationError(f"Unsupported result: {result!r}.")
     if action not in {"none", "created", "updated", "unchanged"}:
         raise OutcomeValidationError(f"Unsupported docs_pr_action: {action!r}.")
+    _summary_and_surfaces(notification)
 
     create_count = _count(payload, "create_pull_request")
     push_count = _count(payload, "push_to_pull_request_branch")

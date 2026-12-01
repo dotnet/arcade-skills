@@ -159,12 +159,12 @@ safe-outputs:
     - name: Download trusted draft context
       uses: actions/download-artifact@v8.0.2
       with:
-        name: pr-docs-check-context-${{ github.run_attempt }}
+        name: pr-docs-check-context
         path: ${{ runner.temp }}/pr-docs-check-context
     - name: Download trusted workspace evidence
       uses: actions/download-artifact@v8.0.2
       with:
-        name: pr-docs-check-workspace-${{ github.run_attempt }}
+        name: pr-docs-check-workspace
         path: ${{ runner.temp }}/pr-docs-check-workspace
     - name: Check out safe-output preflight validator
       uses: actions/checkout@v7.0.1
@@ -298,6 +298,14 @@ safe-outputs:
           required: true
           type: string
       steps:
+        - name: Require successful threat detection
+          env:
+            DETECTION_RESULT: ${{ needs.detection.result }}
+          run: |
+            if [ "${DETECTION_RESULT}" != "success" ]; then
+              echo "::error::Threat detection did not succeed (${DETECTION_RESULT}); the outcome is not published."
+              exit 1
+            fi
         - name: Check out trusted outcome validator
           uses: actions/checkout@v7.0.1
           with:
@@ -310,12 +318,12 @@ safe-outputs:
         - name: Download trusted draft context
           uses: actions/download-artifact@v8.0.2
           with:
-            name: pr-docs-check-context-${{ github.run_attempt }}
+            name: pr-docs-check-context
             path: ${{ runner.temp }}/pr-docs-check-context
         - name: Download trusted workspace evidence
           uses: actions/download-artifact@v8.0.2
           with:
-            name: pr-docs-check-workspace-${{ github.run_attempt }}
+            name: pr-docs-check-workspace
             path: ${{ runner.temp }}/pr-docs-check-workspace
         - name: Mint docs bot token
           id: docs-bot-token
@@ -468,15 +476,18 @@ safe-outputs:
                 heading = '⚠️ The documentation workflow returned an invalid or inconsistent result.';
               }
 
+              // Only accepted outcomes carry the managed marker. The orchestrator treats a marked comment as
+              // handled, so a rejected outcome must stay unmarked to remain eligible for a retry.
+              const accepted = outcome.allow_comment === true && renderKind !== 'invalid';
               const sourceComment = renderKind === 'restricted'
                 ? [
-                    marker,
+                    ...(accepted ? [marker] : []),
                     heading,
                     '',
                     'This change requires specialized review. Please confirm whether documentation updates are needed and handle them through the appropriate process.',
                   ].join('\n')
                 : [
-                    marker,
+                    ...(accepted ? [marker] : []),
                     heading,
                     '',
                     ...(Number.isInteger(outcome.confidence)
@@ -490,14 +501,14 @@ safe-outputs:
                   ].join('\n');
 
               try {
-                const existingComments = await github.paginate(github.rest.issues.listComments, {
+                const existingComments = accepted ? await github.paginate(github.rest.issues.listComments, {
                   owner,
                   repo,
                   issue_number: expectedPrNumber,
                   per_page: 100,
-                });
+                }) : [];
                 for (const comment of existingComments) {
-                  if (comment.body?.includes(marker)) {
+                  if (comment.user?.login === 'github-actions[bot]' && comment.body?.includes(marker)) {
                     try {
                       await github.graphql(
                         `mutation($id: ID!) {
@@ -634,9 +645,10 @@ jobs:
       - name: Preserve trusted draft context
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: pr-docs-check-context-${{ github.run_attempt }}
+          name: pr-docs-check-context
           path: ${{ runner.temp }}/pr-docs-check/
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
   agent:
     needs: [docs_context]
@@ -646,7 +658,7 @@ pre-agent-steps:
   - name: Download trusted analysis context
     uses: actions/download-artifact@v8.0.2
     with:
-      name: pr-docs-check-context-${{ github.run_attempt }}
+      name: pr-docs-check-context
       path: /tmp/gh-aw/pr-docs-check
   - name: Mint docs bot token
     id: docs-bot-token
@@ -702,9 +714,10 @@ post-steps:
   - name: Preserve trusted workspace evidence
     uses: actions/upload-artifact@v7.0.2
     with:
-      name: pr-docs-check-workspace-${{ github.run_attempt }}
+      name: pr-docs-check-workspace
       path: ${{ runner.temp }}/pr-docs-check-workspace/workspace-evidence.json
       if-no-files-found: error
+      overwrite: true
       retention-days: 1
 ---
 

@@ -102,14 +102,30 @@ jobs:
                   error("pr-numbers must be a comma-separated list of positive pull request numbers")
                 else map(tonumber) | unique end')"
           else
-            candidates="$(gh pr list --repo "$repo" --state merged --base "$BASE_BRANCH" \
-              --search "merged:>=${since}" --limit 500 --json number,author,mergedAt |
-              jq -c --arg exclude "$EXCLUDE_AUTHORS" '
+            # Page through closed PRs by most recent update. Any PR merged inside the window was also
+            # updated inside it, so paging stops at the first page that ends before the window.
+            merged="[]"
+            page=1
+            while :; do
+              batch="$(gh api --method GET "repos/${repo}/pulls" -f state=closed -f base="$BASE_BRANCH" \
+                -f sort=updated -f direction=desc -f per_page=100 -f page="$page" \
+                --jq '[.[] | {number, login: .user.login, merged_at, updated_at}]')"
+              merged="$(jq -c --argjson batch "$batch" --arg since "$since" \
+                '. + [$batch[] | select(.merged_at != null and .merged_at >= $since)
+                       | {number, login, merged_at}]' <<< "$merged")"
+              if [ "$(jq 'length' <<< "$batch")" -lt 100 ] ||
+                 [ "$(jq -r --arg since "$since" '.[-1].updated_at < $since' <<< "$batch")" = "true" ]; then
+                break
+              fi
+              page=$((page + 1))
+            done
+            candidates="$(jq -c --arg exclude "$EXCLUDE_AUTHORS" '
                 ($exclude | split(",") | map(gsub("^\\s+|\\s+$"; "") | ascii_downcase) | map(select(. != ""))) as $excluded
                 | [ .[]
-                    | select((.author.login // "" | ascii_downcase) as $login | ($excluded | index($login)) | not)
+                    | (.login // "" | ascii_downcase) as $login
+                    | select([$login, ("app/" + ($login | sub("\\[bot\\]$"; "")))] | any(. as $l | $excluded | index($l)) | not)
                   ]
-                | sort_by(.mergedAt) | map(.number)')"
+                | unique_by(.number) | sort_by(.merged_at) | map(.number)' <<< "$merged")"
           fi
           echo "Candidate pull requests: $(jq 'length' <<< "$candidates")"
 
@@ -131,11 +147,6 @@ jobs:
           report() { echo "| #$1 | $2 |" >> "$GITHUB_STEP_SUMMARY"; echo "#$1: $2"; }
 
           for pr in $(jq -r '.[]' <<< "$candidates"); do
-            if [ "$dispatched" -ge "$MAX_DISPATCH" ]; then
-              report "$pr" "deferred (max-dispatch reached)"
-              continue
-            fi
-
             in_flight="$(jq --argjson pr "$pr" '[.[] | select(.pr == $pr and .status != "completed")] | length' <<< "$runs")"
             if [ "$in_flight" -gt 0 ]; then
               report "$pr" "skipped (worker run in progress)"
@@ -159,6 +170,11 @@ jobs:
                 report "$pr" "skipped (outcome comment present)"
                 continue
               fi
+            fi
+
+            if [ "$dispatched" -ge "$MAX_DISPATCH" ]; then
+              report "$pr" "deferred (max-dispatch reached)"
+              continue
             fi
 
             if [ "$DRY_RUN" = "true" ]; then

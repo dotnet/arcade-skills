@@ -337,6 +337,19 @@ class ValidateOutcomeTests(unittest.TestCase):
 
         self.assertEqual(1, exit_code)
 
+    def test_preflight_rejects_invalid_summary_and_reasons_before_docs_writes(self):
+        for field, value in (
+            ("summary", ""), ("summary", "x" * 2001), ("conceptual_reason", " "),
+            ("migration_reason", None), ("breaking_change_required", "yes"),
+        ):
+            with self.subTest(field=field, value=value):
+                payload = self._payload(
+                    "drafted", "created", {"type": "create_pull_request", "branch": "docs/aspnetcore-pr-42"},
+                )
+                payload["items"][-1][field] = value
+                with self.assertRaises(OutcomeValidationError):
+                    validate_preflight(payload, 42, {"found": False, "blocked": False})
+
     @staticmethod
     def _payload(
         result,

@@ -144,3 +144,51 @@ for (const action of ['created', 'updated', 'unchanged']) {
     }
   });
 }
+
+function publishOutcomeScript() {
+  const workflow = fs.readFileSync(path.join(__dirname, '..', 'pr-docs-check.md'), 'utf8');
+  const step = workflow.split('- name: Publish trusted source outcome')[1].split('- name: Notify source author on docs pull request')[0];
+  const script = step.split('script: |\n')[1].split('\n').map(line => line.replace(/^ {14}/, '')).join('\n');
+  return new Function('github', 'core', 'require', `return (async () => {${script}\n})();`);
+}
+
+for (const [name, outcome, accepted] of [
+  ['accepted', { allow_comment: true, render_kind: 'skipped', source_pr_number: 42, summary: 'No docs.', surfaces: [] }, true],
+  ['rejected', { allow_comment: false, render_kind: 'invalid', source_pr_number: 42, diagnostic: 'bad' }, false],
+]) {
+  test(`${name} outcomes ${accepted ? 'carry' : 'omit'} the managed marker and only minimize workflow comments`, async () => {
+    const marker = '<!-- aspnetcore-pr-docs-check -->';
+    const saved = { ...process.env };
+    try {
+      Object.assign(process.env, {
+        PR_DOCS_CHECK_MARKER_ID: 'aspnetcore-pr-docs-check',
+        PR_DOCS_CHECK_SOURCE_REPOSITORY: 'dotnet/aspnetcore',
+        GITHUB_REPOSITORY: 'dotnet/aspnetcore',
+        EXPECTED_SOURCE_PR_NUMBER: '42',
+        CANONICAL_OUTCOME_PATH: 'outcome.json',
+      });
+      const created = [];
+      const minimized = [];
+      const failures = [];
+      const github = {
+        paginate: async () => [
+          { id: 1, node_id: 'bot', user: { login: 'github-actions[bot]' }, body: `${marker}\nold` },
+          { id: 2, node_id: 'human', user: { login: 'someone' }, body: `quoting ${marker}` },
+        ],
+        graphql: async (_, { id }) => minimized.push(id),
+        rest: {
+          pulls: { get: async () => ({ data: { user: { type: 'User', login: 'contributor' } } }) },
+          issues: { listComments: () => {}, createComment: async request => created.push(request.body) },
+        },
+      };
+      const core = { setFailed: message => failures.push(message), setOutput: () => {}, warning: () => {} };
+      await publishOutcomeScript()(github, core, name => name === 'fs' ? { readFileSync: () => JSON.stringify(outcome) } : require(name));
+      assert.equal(created.length, 1);
+      assert.equal(created[0].includes(marker), accepted);
+      assert.deepEqual(minimized, accepted ? ['bot'] : []);
+      assert.equal(failures.length, accepted ? 0 : 1);
+    } finally {
+      process.env = saved;
+    }
+  });
+}
