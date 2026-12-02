@@ -93,6 +93,7 @@ jobs:
           default_branch="$(gh api "repos/${repo}" --jq '.default_branch')"
           since="$(date -u -d "${LOOKBACK_HOURS} hours ago" '+%Y-%m-%dT%H:%M:%SZ')"
           explicit=false
+          merged_at_by_pr='{}'
 
           if [ -n "$PR_NUMBERS" ]; then
             explicit=true
@@ -126,6 +127,9 @@ jobs:
                     | select([$login, ("app/" + ($login | sub("\\[bot\\]$"; "")))] | any(. as $l | $excluded | index($l)) | not)
                   ]
                 | unique_by(.number) | sort_by(.merged_at) | map(.number)' <<< "$merged")"
+            # Runs and outcome comments created before the merge (for example a manual pre-merge check)
+            # do not count as handling the merged pull request.
+            merged_at_by_pr="$(jq -c 'map({key: (.number | tostring), value: .merged_at}) | from_entries' <<< "$merged")"
           fi
           echo "Candidate pull requests: $(jq 'length' <<< "$candidates")"
 
@@ -133,7 +137,7 @@ jobs:
             "repos/${repo}/actions/workflows/${WORKER}/runs" \
             -f per_page=100 -f "created=>=${since}" |
             jq -c '[ .[] | .workflow_runs[]
-                     | { status, conclusion,
+                     | { status, conclusion, created_at,
                          pr: (((.display_title // "") | capture("#(?<n>[0-9]+)$") | .n | tonumber)? // null) }
                      | select(.pr != null) ]')"
 
@@ -154,18 +158,19 @@ jobs:
             fi
 
             if [ "$explicit" = false ]; then
-              succeeded="$(jq --argjson pr "$pr" '[.[] | select(.pr == $pr and .conclusion == "success")] | length' <<< "$runs")"
+              merged_at="$(jq -r --arg pr "$pr" '.[$pr] // ""' <<< "$merged_at_by_pr")"
+              succeeded="$(jq --argjson pr "$pr" --arg after "$merged_at" '[.[] | select(.pr == $pr and .conclusion == "success" and .created_at >= $after)] | length' <<< "$runs")"
               if [ "$succeeded" -gt 0 ]; then
                 report "$pr" "skipped (worker run succeeded)"
                 continue
               fi
-              failed="$(jq --argjson pr "$pr" '[.[] | select(.pr == $pr and .status == "completed" and .conclusion != "success" and .conclusion != "skipped")] | length' <<< "$runs")"
+              failed="$(jq --argjson pr "$pr" --arg after "$merged_at" '[.[] | select(.pr == $pr and .status == "completed" and .conclusion != "success" and .conclusion != "skipped" and .created_at >= $after)] | length' <<< "$runs")"
               if [ "$failed" -ge "$MAX_ATTEMPTS" ]; then
                 report "$pr" "skipped (${failed} failed attempts; dispatch manually to retry)"
                 continue
               fi
               handled="$(gh api --paginate --slurp "repos/${repo}/issues/${pr}/comments?per_page=100" |
-                jq --arg marker "$marker" '[.[][] | select(.user.login == "github-actions[bot]" and ((.body // "") | contains($marker)))] | length')"
+                jq --arg marker "$marker" --arg after "$merged_at" '[.[][] | select(.user.login == "github-actions[bot]" and .created_at >= $after and ((.body // "") | contains($marker)))] | length')"
               if [ "$handled" -gt 0 ]; then
                 report "$pr" "skipped (outcome comment present)"
                 continue

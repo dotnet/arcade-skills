@@ -301,9 +301,12 @@ safe-outputs:
         - name: Require successful threat detection
           env:
             DETECTION_RESULT: ${{ needs.detection.result }}
+            DETECTION_CONCLUSION: ${{ needs.detection.outputs.detection_conclusion }}
+            DETECTION_SUCCESS: ${{ needs.detection.outputs.detection_success }}
           run: |
-            if [ "${DETECTION_RESULT}" != "success" ]; then
-              echo "::error::Threat detection did not succeed (${DETECTION_RESULT}); the outcome is not published."
+            if [ "${DETECTION_RESULT}" != "success" ] || [ "${DETECTION_CONCLUSION}" != "success" ] ||
+                [ "${DETECTION_SUCCESS}" != "true" ]; then
+              echo "::error::Threat detection did not pass (result=${DETECTION_RESULT}, conclusion=${DETECTION_CONCLUSION}, success=${DETECTION_SUCCESS}); the outcome is not published."
               exit 1
             fi
         - name: Check out trusted outcome validator

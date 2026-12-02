@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -238,6 +239,9 @@ class WorkflowPolicyTests(unittest.TestCase):
         first_step = notify.split("      steps:\n", 1)[1].split("        - name: ", 2)[1]
         self.assertTrue(first_step.startswith("Require successful threat detection"))
         self.assertIn("DETECTION_RESULT: ${{ needs.detection.result }}", first_step)
+        self.assertIn("DETECTION_CONCLUSION: ${{ needs.detection.outputs.detection_conclusion }}", first_step)
+        self.assertIn("DETECTION_SUCCESS: ${{ needs.detection.outputs.detection_success }}", first_step)
+        self.assertIn('"${DETECTION_SUCCESS}" != "true"', first_step)
         self.assertIn('!= "success"', first_step)
 
     def test_orchestrator_discovery_pages_without_a_cap_and_defers_only_eligible_prs(self):
@@ -252,22 +256,74 @@ class WorkflowPolicyTests(unittest.TestCase):
             self.skipTest("jq is required to execute the orchestrator filter.")
         program = re.search(r"jq -c '(\[ \.\[\] \| \.workflow_runs\[\].*?)'\)\"", self.orchestrator, re.S)[1]
         pages = [{"workflow_runs": [
-            {"status": "completed", "conclusion": "success", "display_title": "PR Documentation Check #42"},
-            {"status": "in_progress", "conclusion": None, "display_title": "PR Documentation Check #7"},
-            {"status": "completed", "conclusion": "failure", "display_title": "Merged: fix #12 in title"},
-            {"status": "completed", "conclusion": "failure", "display_title": "Some other title"},
-            {"status": "completed", "conclusion": "failure", "display_title": None},
+            {"status": "completed", "conclusion": "success", "created_at": "t1", "display_title": "PR Documentation Check #42"},
+            {"status": "in_progress", "conclusion": None, "created_at": "t2", "display_title": "PR Documentation Check #7"},
+            {"status": "completed", "conclusion": "failure", "created_at": "t3", "display_title": "Merged: fix #12 in title"},
+            {"status": "completed", "conclusion": "failure", "created_at": "t4", "display_title": "Some other title"},
+            {"status": "completed", "conclusion": "failure", "created_at": "t5", "display_title": None},
         ]}]
         result = subprocess.run(
             [jq, "-c", program], input=json.dumps(pages), capture_output=True, text=True, check=True,
         )
         self.assertEqual(
             [
-                {"status": "completed", "conclusion": "success", "pr": 42},
-                {"status": "in_progress", "conclusion": None, "pr": 7},
+                {"status": "completed", "conclusion": "success", "created_at": "t1", "pr": 42},
+                {"status": "in_progress", "conclusion": None, "created_at": "t2", "pr": 7},
             ],
             json.loads(result.stdout),
         )
+
+    def test_orchestrator_ignores_runs_and_comments_from_before_the_merge(self):
+        bash, jq = shutil.which("bash"), shutil.which("jq")
+        if bash is None or jq is None or os.name == "nt":
+            self.skipTest("Linux bash and jq are required to execute the orchestrator script.")
+        script = self.orchestrator.split("        run: |\n", 1)[1]
+        script = "\n".join(line.removeprefix("          ") for line in script.splitlines())
+        marker = "<!-- aspnetcore-pr-docs-check -->"
+        pulls = [
+            {"number": 1, "user": {"login": "a"}, "merged_at": "2099-01-01T10:00:00Z", "updated_at": "2099-01-01T10:00:00Z"},
+            {"number": 2, "user": {"login": "b"}, "merged_at": "2099-01-01T10:00:00Z", "updated_at": "2099-01-01T10:00:00Z"},
+        ]
+        runs = [{"workflow_runs": [
+            {"status": "completed", "conclusion": "success", "created_at": "2099-01-01T09:00:00Z", "display_title": "PR Documentation Check #1"},
+            {"status": "completed", "conclusion": "success", "created_at": "2099-01-01T11:00:00Z", "display_title": "PR Documentation Check #2"},
+        ]}]
+        comments = {
+            "1": [[{"user": {"login": "github-actions[bot]"}, "created_at": "2099-01-01T09:05:00Z", "body": marker}]],
+            "2": [[]],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, payload in (("pulls", pulls), ("runs", runs), ("c1", comments["1"]), ("c2", comments["2"])):
+                (root / f"{name}.json").write_text(json.dumps(payload))
+            fake_gh = root / "gh"
+            fake_gh.write_text(
+                "#!/usr/bin/env bash\n"
+                'args="$*"; jqf=""; prev=""\n'
+                'for a in "$@"; do [ "$prev" = "--jq" ] && jqf="$a"; prev="$a"; done\n'
+                'emit() { if [ -n "$jqf" ]; then jq -c "$jqf" "$1"; else cat "$1"; fi; }\n'
+                'case "$args" in\n'
+                f'  *"repos/o/r --jq .default_branch"*) echo main ;;\n'
+                f'  *"/pulls "*) emit "{root.as_posix()}/pulls.json" ;;\n'
+                f'  *"/runs"*) emit "{root.as_posix()}/runs.json" ;;\n'
+                f'  *"issues/1/comments"*) emit "{root.as_posix()}/c1.json" ;;\n'
+                f'  *"issues/2/comments"*) emit "{root.as_posix()}/c2.json" ;;\n'
+                '  *) echo "unexpected gh $args" >&2; exit 1 ;;\n'
+                "esac\n",
+                newline="\n",
+            )
+            fake_gh.chmod(0o755)
+            env = {
+                **os.environ, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r",
+                "GITHUB_STEP_SUMMARY": str(root / "summary.md"), "GITHUB_RUN_ID": "1", "GITHUB_WORKFLOW_REF": "x",
+                "WORKER": "w.lock.yml", "BASE_BRANCH": "main", "MARKER_ID": "aspnetcore-pr-docs-check",
+                "LOOKBACK_HOURS": "1", "MAX_DISPATCH": "10", "MAX_ATTEMPTS": "2", "EXCLUDE_AUTHORS": "",
+                "PR_NUMBERS": "", "DRY_RUN": "true",
+            }
+            result = subprocess.run([bash, "-c", script], env=env, capture_output=True, text=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("#1: would dispatch (dry run)", result.stdout)
+        self.assertIn("#2: skipped (worker run succeeded)", result.stdout)
 
 
 if __name__ == "__main__":
