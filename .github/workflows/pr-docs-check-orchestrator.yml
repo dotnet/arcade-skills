@@ -1,0 +1,202 @@
+name: PR docs check orchestrator
+
+# Reusable polling orchestrator for workflows/pr-docs-check. A consumer repository calls this
+# workflow from a small schedule-triggered workflow. It discovers source pull requests merged into
+# the configured branch, skips pull requests that were already handled, and dispatches the consumer's
+# gh-aw pr-docs-check worker once per pull request, following recommended workflow trigger practices.
+#
+# State is derived, not stored: a pull request is considered handled when it carries the worker's
+# managed outcome comment posted by github-actions[bot], or when a recent worker run for it is in
+# flight, succeeded, or failed max-attempts times. The worker's run-name must end with "#<pr_number>".
+
+on:
+  workflow_call:
+    inputs:
+      worker-workflow:
+        description: "File name of the consumer's compiled gh-aw worker."
+        type: string
+        default: "pr-docs-check.lock.yml"
+      source-base-branch:
+        description: "Only pull requests merged into this branch are dispatched."
+        type: string
+        default: "main"
+      marker-id:
+        description: "The worker's marker-id; its outcome comment marks a pull request as handled."
+        type: string
+        required: true
+      lookback-hours:
+        description: "How far back to look for merged pull requests and prior worker runs. The 7-day default tolerates weekends and outages; raise it once to catch up after a longer gap."
+        type: number
+        default: 168
+      max-dispatch:
+        description: "Maximum number of worker runs dispatched per orchestrator run."
+        type: number
+        default: 10
+      max-attempts:
+        description: "Stop dispatching a pull request after this many failed or cancelled worker runs."
+        type: number
+        default: 2
+      exclude-authors:
+        description: "Comma-separated pull request author logins to ignore, for example app/dotnet-maestro."
+        type: string
+        default: ""
+      pr-numbers:
+        description: "Comma-separated pull request numbers to dispatch regardless of prior outcomes; in-flight runs are still skipped."
+        type: string
+        default: ""
+      dry-run:
+        description: "Report what would be dispatched without dispatching."
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Dispatch documentation checks for merged pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKER: ${{ inputs.worker-workflow }}
+          BASE_BRANCH: ${{ inputs.source-base-branch }}
+          MARKER_ID: ${{ inputs.marker-id }}
+          LOOKBACK_HOURS: ${{ inputs.lookback-hours }}
+          MAX_DISPATCH: ${{ inputs.max-dispatch }}
+          MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+          EXCLUDE_AUTHORS: ${{ inputs.exclude-authors }}
+          PR_NUMBERS: ${{ inputs.pr-numbers }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if ! [[ "$MARKER_ID" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+            echo "::error::marker-id must be lowercase letters, digits, and hyphens."
+            exit 1
+          fi
+          for value in "$LOOKBACK_HOURS" "$MAX_DISPATCH" "$MAX_ATTEMPTS"; do
+            if ! [[ "$value" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Numeric inputs must be positive integers."
+              exit 1
+            fi
+          done
+
+          repo="$GITHUB_REPOSITORY"
+          marker="<!-- ${MARKER_ID} -->"
+          default_branch="$(gh api "repos/${repo}" --jq '.default_branch')"
+          since="$(date -u -d "${LOOKBACK_HOURS} hours ago" '+%Y-%m-%dT%H:%M:%SZ')"
+          explicit=false
+          merged_at_by_pr='{}'
+
+          if [ -n "$PR_NUMBERS" ]; then
+            explicit=true
+            candidates="$(jq -Rn --arg pr_numbers "$PR_NUMBERS" '
+              $pr_numbers | split(",") | map(gsub("^\\s+|\\s+$"; ""))
+              | if any(.[]; test("^[1-9][0-9]*$") | not) then
+                  error("pr-numbers must be a comma-separated list of positive pull request numbers")
+                else map(tonumber) | unique end')"
+          else
+            # Page through closed PRs by most recent update. Any PR merged inside the window was also
+            # updated inside it, so paging stops at the first page that ends before the window.
+            merged="[]"
+            page=1
+            while :; do
+              batch="$(gh api --method GET "repos/${repo}/pulls" -f state=closed -f base="$BASE_BRANCH" \
+                -f sort=updated -f direction=desc -f per_page=100 -f page="$page" \
+                --jq '[.[] | {number, login: .user.login, merged_at, updated_at}]')"
+              merged="$(jq -c --argjson batch "$batch" --arg since "$since" \
+                '. + [$batch[] | select(.merged_at != null and .merged_at >= $since)
+                       | {number, login, merged_at}]' <<< "$merged")"
+              if [ "$(jq 'length' <<< "$batch")" -lt 100 ] ||
+                 [ "$(jq -r --arg since "$since" '.[-1].updated_at < $since' <<< "$batch")" = "true" ]; then
+                break
+              fi
+              page=$((page + 1))
+            done
+            candidates="$(jq -c --arg exclude "$EXCLUDE_AUTHORS" '
+                ($exclude | split(",") | map(gsub("^\\s+|\\s+$"; "") | ascii_downcase) | map(select(. != ""))) as $excluded
+                | [ .[]
+                    | (.login // "" | ascii_downcase) as $login
+                    | select([$login, ("app/" + ($login | sub("\\[bot\\]$"; "")))] | any(. as $l | $excluded | index($l)) | not)
+                  ]
+                | unique_by(.number) | sort_by(.merged_at) | map(.number)' <<< "$merged")"
+            # Runs and outcome comments created before the merge (for example a manual pre-merge check)
+            # do not count as handling the merged pull request.
+            merged_at_by_pr="$(jq -c 'map({key: (.number | tostring), value: .merged_at}) | from_entries' <<< "$merged")"
+          fi
+          echo "Candidate pull requests: $(jq 'length' <<< "$candidates")"
+
+          runs="$(gh api --method GET --paginate --slurp \
+            "repos/${repo}/actions/workflows/${WORKER}/runs" \
+            -f per_page=100 -f "created=>=${since}" |
+            jq -c '[ .[] | .workflow_runs[]
+                     | { status, conclusion, created_at,
+                         pr: (((.display_title // "") | capture("#(?<n>[0-9]+)$") | .n | tonumber)? // null) }
+                     | select(.pr != null) ]')"
+
+          dispatched=0
+          {
+            echo "### PR docs check orchestrator"
+            echo
+            echo "| PR | Decision |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          report() { echo "| #$1 | $2 |" >> "$GITHUB_STEP_SUMMARY"; echo "#$1: $2"; }
+
+          for pr in $(jq -r '.[]' <<< "$candidates"); do
+            in_flight="$(jq --argjson pr "$pr" '[.[] | select(.pr == $pr and .status != "completed")] | length' <<< "$runs")"
+            if [ "$in_flight" -gt 0 ]; then
+              report "$pr" "skipped (worker run in progress)"
+              continue
+            fi
+
+            if [ "$explicit" = false ]; then
+              merged_at="$(jq -r --arg pr "$pr" '.[$pr] // ""' <<< "$merged_at_by_pr")"
+              succeeded="$(jq --argjson pr "$pr" --arg after "$merged_at" '[.[] | select(.pr == $pr and .conclusion == "success" and .created_at >= $after)] | length' <<< "$runs")"
+              if [ "$succeeded" -gt 0 ]; then
+                report "$pr" "skipped (worker run succeeded)"
+                continue
+              fi
+              failed="$(jq --argjson pr "$pr" --arg after "$merged_at" '[.[] | select(.pr == $pr and .status == "completed" and .conclusion != "success" and .conclusion != "skipped" and .created_at >= $after)] | length' <<< "$runs")"
+              if [ "$failed" -ge "$MAX_ATTEMPTS" ]; then
+                report "$pr" "skipped (${failed} failed attempts; dispatch manually to retry)"
+                continue
+              fi
+              handled="$(gh api --paginate --slurp "repos/${repo}/issues/${pr}/comments?per_page=100" |
+                jq --arg marker "$marker" --arg after "$merged_at" '[.[][] | select(.user.login == "github-actions[bot]" and .created_at >= $after and ((.body // "") | contains($marker)))] | length')"
+              if [ "$handled" -gt 0 ]; then
+                report "$pr" "skipped (outcome comment present)"
+                continue
+              fi
+            fi
+
+            if [ "$dispatched" -ge "$MAX_DISPATCH" ]; then
+              report "$pr" "deferred (max-dispatch reached)"
+              continue
+            fi
+
+            if [ "$DRY_RUN" = "true" ]; then
+              report "$pr" "would dispatch (dry run)"
+              dispatched=$((dispatched + 1))
+              continue
+            fi
+
+            aw_context="$(jq -cn --arg run_id "$GITHUB_RUN_ID" --arg repo "$repo" \
+              --arg workflow_id "$GITHUB_WORKFLOW_REF" --arg item_number "$pr" \
+              '{run_id: $run_id, repo: $repo, workflow_id: $workflow_id, item_type: "pull_request", item_number: $item_number}')"
+            gh api --method POST "repos/${repo}/actions/workflows/${WORKER}/dispatches" \
+              -f "ref=${default_branch}" \
+              -f "inputs[pr_number]=${pr}" \
+              -f "inputs[existing_draft]=skip" \
+              -f "inputs[aw_context]=${aw_context}" > /dev/null
+            report "$pr" "dispatched"
+            dispatched=$((dispatched + 1))
+          done
+          echo "Dispatched: ${dispatched}"
