@@ -15,8 +15,8 @@ CREATE TABLE ci_failures (
   error_snippet TEXT,
   known_issue_url TEXT,  -- NULL for unknown coverage or verified unmatched
   known_issue_title TEXT,
-  ba_match_status TEXT NOT NULL DEFAULT 'unknown'
-    CHECK (ba_match_status IN ('unknown', 'matched', 'unmatched')),
+  kbe_match_status TEXT NOT NULL DEFAULT 'unknown'
+    CHECK (kbe_match_status IN ('unknown', 'matched', 'unmatched')),
   is_pr_correlated BOOLEAN DEFAULT FALSE,
   recovery_status TEXT DEFAULT 'not-checked',  -- effectively-passed, real-failure, no-results
   notes TEXT,
@@ -24,23 +24,23 @@ CREATE TABLE ci_failures (
 );
 ```
 
-Do not collapse multiple failing tests/work items in one job into a single match verdict. If the script gives only job-level details, inspect the Helix work items or failure logs to identify distinct failures before assigning `ba_match_status`; otherwise leave coverage `unknown` for failures you cannot distinguish.
+Do not collapse multiple failing tests/work items in one job into a single match verdict. If the script gives only job-level details, inspect the Helix work items or failure logs to identify distinct failures before assigning `kbe_match_status`; otherwise leave coverage `unknown` for failures you cannot distinguish.
 
 ### Key queries
 
 ```sql
--- Failures with no Build Analysis verdict yet (pending or unavailable coverage)
+-- Failures with no Build Insights verdict yet (pending or unavailable coverage)
 SELECT build_id, job_name, failure_id, error_category FROM ci_failures
-WHERE ba_match_status = 'unknown';
+WHERE kbe_match_status = 'unknown';
 
 -- Verified unmatched failures in a report covering the build
 SELECT build_id, job_name, failure_id, error_category, error_snippet FROM ci_failures
-WHERE ba_match_status = 'unmatched';
+WHERE kbe_match_status = 'unmatched';
 
 -- Counts by match status; unknown is not a verified unmatched failure
-SELECT ba_match_status, COUNT(*) AS failures
+SELECT kbe_match_status, COUNT(*) AS failures
 FROM ci_failures
-GROUP BY ba_match_status;
+GROUP BY kbe_match_status;
 
 -- Which crash/canceled jobs need recovery verification?
 SELECT build_id, job_name, failure_id FROM ci_failures
@@ -53,8 +53,8 @@ SELECT build_id, job_name, failure_id, error_snippet FROM ci_failures WHERE is_p
 ### Workflow
 
 1. After the script runs, expand each `failedJobDetails` entry (with its `buildId`) into one row per distinct failing test, work item, or build error; identify each using a stable `failure_id` within its job
-2. Read the relevant GitHub Build Analysis report (see [analysis-workflow.md](analysis-workflow.md#reading-the-build-analysis-check-report)); for each verified per-build, per-failure KBE match, including those already available in an in-progress report, set `ba_match_status = 'matched'` and store the issue URL on that failure
-3. Set `ba_match_status = 'unmatched'` only after the completed report covers that build and confirms that specific failure is unmatched. Leave failures in pending, unavailable, or uncovered builds as `unknown`; a NULL `known_issue_url` alone is not evidence of an unmatched failure
+2. Read the relevant GitHub Build Insights report (see [analysis-workflow.md](analysis-workflow.md#reading-the-build-insights-check-report)); for each verified per-build, per-failure KBE match, including those already available in an in-progress report, set `kbe_match_status = 'matched'` and store the issue URL on that failure
+3. Set `kbe_match_status = 'unmatched'` only after the completed report covers that build and confirms that specific failure is unmatched. Leave failures in pending, unavailable, or uncovered builds as `unknown`; a NULL `known_issue_url` alone is not evidence of an unmatched failure
 4. Query unknown and verified unmatched failures separately; investigate the latter and report incomplete coverage for the former
 5. For crash/canceled work items, update `recovery_status` after checking Helix results
 

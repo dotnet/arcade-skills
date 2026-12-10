@@ -8,7 +8,7 @@ The `Get-KnownIssueHistory.ps1` script reconstructs failure timelines for "Known
 
 ### Data Source
 
-The dotnet Build Analysis bot periodically edits Known Build Error issue bodies to update a rolling hit count table:
+Known Build Error issue bodies can contain a rolling hit count table:
 
 ```
 |24-Hour Hit Count|7-Day Hit Count|1-Month Count|
@@ -37,7 +37,7 @@ Consecutive failure events are grouped into "failure periods" — a period start
 ## Limitations
 
 - **Edit retention**: GitHub may not retain edits indefinitely for very old issues. The script works with whatever edit history is available.
-- **Polling frequency**: The Build Analysis bot doesn't edit on a fixed schedule. Edits occur when hit counts change, so the timeline shows when the bot detected changes, not the exact moment a test failed.
+- **Edit frequency**: The timeline shows when the issue body was updated, not the exact moment a test failed.
 - **Rolling windows**: The 24h/7d/1mo counts are rolling windows. A single failure may appear in multiple snapshots as it moves through the windows.
 - **Multiple matches per edit**: If the bot updates multiple sections of the issue body in one edit, only the hit count table is extracted.
 

@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
     Validates a Known Build Error (KBE) ErrorMessage or ErrorPattern against a failure log
-    using the same matching logic as Build Analysis.
+    using the same matching logic as Build Insights.
 
 .DESCRIPTION
     Tests whether an ErrorMessage (String.Contains, case-sensitive) or ErrorPattern
@@ -28,7 +28,7 @@
     Log text string to test against. Cannot be combined with -LogFile.
 
 .PARAMETER BuildRetry
-    Whether Build Analysis should retry the build on match. Default: false.
+    Whether Build Insights should retry the build on match. Default: false.
 
 .PARAMETER ExcludeConsoleLog
     Whether to exclude console logs from matching. Default: false.
@@ -140,7 +140,7 @@ if ($useRegex) {
     Write-Host "Regex validation: OK" -ForegroundColor Green
 }
 
-# --- Matching logic (replicates Build Analysis) ---
+# --- Matching logic (replicates Build Insights) ---
 
 function Test-SingleLineMatch {
     param([string]$line, [int]$patternIndex)

@@ -1,6 +1,6 @@
 # Creating Known Build Error Issues
 
-When the relevant completed Build Analysis report shows **unmatched failures** and investigation confirms the failure is not PR-specific, consider filing a Known Build Error (KBE) issue so Build Analysis can track it across all affected builds.
+When the relevant completed Build Insights report shows **unmatched failures** and investigation confirms the failure is not PR-specific, consider filing a Known Build Error (KBE) issue so Build Insights can track it across all affected builds.
 
 ## When to File
 
@@ -9,7 +9,7 @@ File a KBE issue when **all** of these are true:
 1. The failure is **not caused by the PR's changes** (verified via target-branch comparison or PR correlation)
 2. The failure is **not already tracked** — search first (see [Duplicate Check](#duplicate-check))
 3. The failure **affects or could affect multiple builds** (not a one-off environment glitch)
-4. The completed Build Analysis report covers the build and shows the specific failure is **unmatched** (do not rely on check color; it may be overridden)
+4. The completed Build Insights report covers the build and shows the specific failure is **unmatched** (do not rely on check color; it may be overridden)
 
 Do **not** file a KBE issue when:
 - The failure is clearly caused by the PR's code changes (`LIKELY_PR_RELATED`)
@@ -42,11 +42,11 @@ gh issue list --repo dotnet/dnceng --label "Known Build Error" --state open --se
 # https://github.com/orgs/dotnet/projects/111
 ```
 
-Also read the relevant GitHub Build Analysis check report for KBE matches, including matches already linked to completed builds in an in-progress report (see [analysis-workflow.md](analysis-workflow.md#reading-the-build-analysis-check-report)). An empty `knownIssues` array in the `[CI_ANALYSIS_SUMMARY]` JSON, or from `azdo_build_analysis`, does not establish that no issue matched.
+Also read the relevant GitHub Build Insights check report for KBE matches, including matches already linked to completed builds in an in-progress report (see [analysis-workflow.md](analysis-workflow.md#reading-the-build-insights-check-report)). An empty `knownIssues` array in the `[CI_ANALYSIS_SUMMARY]` JSON, or from `azdo_build_analysis`, does not establish that no issue matched.
 
 ## Issue Template
 
-The issue body must contain a `## Build Information` section, a `## Error Details` section with the full exception/stack trace, and a `## Error Message` section with a JSON blob that Build Analysis parses for matching.
+The issue body must contain a `## Build Information` section, a `## Error Details` section with the full exception/stack trace, and a `## Error Message` section with a JSON blob that Build Insights parses for matching.
 
 ````markdown
 ## Build Information
@@ -55,13 +55,13 @@ Leg Name: <!-- Name of the failing job/leg -->
 
 ## Error Details
 <!-- Paste the full stack trace or exception output below so readers can understand the failure at a glance.
-     This section is for humans — Build Analysis only parses the ## Error Message section. -->
+     This section is for humans — Build Insights only parses the ## Error Message section. -->
 ```
 <full exception / stack trace here>
 ```
 
 ## Error Message
-<!-- The JSON blob below is parsed by Build Analysis for automatic matching -->
+<!-- The JSON blob below is parsed by Build Insights for automatic matching -->
 ```json
 {
     "ErrorMessage": "",
@@ -74,7 +74,7 @@ Leg Name: <!-- Name of the failing job/leg -->
 
 **Required label:** `Known Build Error`
 
-> If the label doesn't exist in the target repo, the repo needs to be onboarded to Build Analysis. See [How to get onboard](https://github.com/dotnet/arcade/blob/main/Documentation/Projects/Build%20Analysis/KnownIssues.md#how-to-get-onboard).
+> If the label doesn't exist in the target repo, see the [Build Insights service and onboarding guide](https://github.com/dotnet/build-insights#readme).
 
 ## Filling Out the JSON Blob
 
@@ -82,7 +82,7 @@ Use **either** `ErrorMessage` (string matching) **or** `ErrorPattern` (regex mat
 
 ### String Matching (`ErrorMessage`)
 
-Build Analysis uses `String.Contains` (case-sensitive, ordinal) to match each log line against the value.
+Build Insights uses `String.Contains` (case-sensitive, ordinal) to match each log line against the value.
 
 **Rules for choosing the error string:**
 1. Must match at least one line in the build/test error output
@@ -125,7 +125,7 @@ Use multi-line to pin down the specific test and exception:
 
 ### Regex Matching (`ErrorPattern`)
 
-Build Analysis uses `Regex` with options: **Singleline**, **IgnoreCase**, **NonBacktracking**, and a 50ms timeout per line.
+Build Insights uses `Regex` with options: **Singleline**, **IgnoreCase**, **NonBacktracking**, and a 50ms timeout per line.
 
 The same specificity rules apply: **be as specific as possible**. Use multi-line array syntax if needed to avoid matching unrelated failures.
 
@@ -157,7 +157,7 @@ Do **not** mix `ErrorMessage` and `ErrorPattern` in the same array.
 
 ### `BuildRetry`
 
-Set to `true` when the failure is transient and a retry is likely to succeed (e.g., agent connection timeouts, intermittent network failures). Build Analysis will automatically retry the build on first occurrence.
+Set to `true` when the failure is transient and a retry is likely to succeed (e.g., agent connection timeouts, intermittent network failures). Build Insights will automatically retry the build on first occurrence.
 
 Limitations: only retries on the **first** attempt. If the failure recurs on retry, no further retries are attempted.
 
@@ -199,7 +199,7 @@ For regex patterns, remember **double escaping**: a literal dot needs `\\.` in t
 # Outputs: PASS/FAIL, matched lines with line numbers, and validated JSON blob
 ```
 
-The script uses the **same matching logic** as Build Analysis (case-sensitive `String.Contains` for `ErrorMessage`; `Regex` with `Singleline | IgnoreCase | NonBacktracking` for `ErrorPattern`).
+The script uses the **same matching logic** as Build Insights (case-sensitive `String.Contains` for `ErrorMessage`; `Regex` with `Singleline | IgnoreCase | NonBacktracking` for `ErrorPattern`).
 
 ## Filing the Issue
 
@@ -238,11 +238,11 @@ gh issue create --repo dotnet/dnceng \
 
 ## What Happens After Filing
 
-- Build Analysis scans all builds from the **last 24 hours** and matches them against the new issue
+- Build Insights scans all builds from the **last 24 hours** and matches them against the new issue
 - All future failing builds are also matched automatically
-- Matches appear in the Build Analysis check on PRs
+- Matches appear in the Build Insights check on PRs
 - The issue is tracked on the [Known Build Errors project board](https://github.com/orgs/dotnet/projects/111)
 
 ## Reference
 
-Full upstream documentation: [dotnet/arcade — Known Issues](https://github.com/dotnet/arcade/blob/main/Documentation/Projects/Build%20Analysis/KnownIssues.md)
+See the [Build Insights service guide](https://github.com/dotnet/build-insights#readme) and the [Known Issue JSON format](https://github.com/dotnet/arcade/blob/main/Documentation/Build%20Analysis/KnownIssues.md#filling-out-known-issues-json-blob).
