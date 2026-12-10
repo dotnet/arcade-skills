@@ -4,10 +4,10 @@
     the edit history of the issue body's hit count table.
 
 .DESCRIPTION
-    The dotnet Build Analysis bot periodically edits Known Build Error issues to update
-    rolling hit count tables (24-hour, 7-day, 1-month). This script queries the GitHub
-    GraphQL API for the edit history (userContentEdits) and reconstructs a failure
-    timeline by detecting when the 24-hour count transitions from 0 to a positive value.
+    Known Build Error issue edits can record rolling hit counts (24-hour, 7-day,
+    1-month). This script queries the GitHub GraphQL API for the edit history
+    (userContentEdits) and reconstructs a failure timeline by detecting when the
+    24-hour count transitions from 0 to a positive value.
 
     Can analyze a single issue or scan all open Known Build Error issues in a repository
     to find the most actively failing tests.

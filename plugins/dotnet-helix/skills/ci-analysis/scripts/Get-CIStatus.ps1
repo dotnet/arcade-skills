@@ -462,16 +462,37 @@ function Get-AzDOBuildIdFromPR {
     return @{ BuildIds = $buildIds; Reason = $null; MergeState = $prMergeState }
 }
 
-function Get-BuildAnalysisKnownIssues {
+function ConvertFrom-BuildInsightsKnownErrors {
+    param([string]$Text)
+
+    # Only Known ... Errors sections identify matches; links elsewhere are not evidence.
+    $sectionPattern = '(?is)<details(?:\s[^>]*)?>\s*<summary>\s*<h2>\s*Known\s+(?:[^<]+\s+)?Errors\s*</h2>\s*</summary>(?<body>(?:(?!</?details\b).)*)</details\s*>'
+    $issuePattern = '(?i)<a\s+href="(?<url>https://github\.com/[\w.-]+/[\w.-]+/issues/(?<number>[0-9]+))">(?<title>[^<]+)</a>'
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($section in [regex]::Matches($Text, $sectionPattern)) {
+        foreach ($match in [regex]::Matches($section.Groups['body'].Value, $issuePattern)) {
+            $url = $match.Groups['url'].Value
+            if ($seen.Add($url)) {
+                @{
+                    Number = $match.Groups['number'].Value
+                    Url = $url
+                    Title = [System.Net.WebUtility]::HtmlDecode($match.Groups['title'].Value)
+                }
+            }
+        }
+    }
+}
+
+function Get-BuildInsightsKnownIssues {
     param([int]$PR)
 
     # Check for gh CLI dependency
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
-        Write-Verbose "GitHub CLI (gh) not available for Build Analysis check"
+        Write-Verbose "GitHub CLI (gh) not available for Build Insights check"
         return @()
     }
 
-    Write-Verbose "Fetching Build Analysis check for PR #$PR..."
+    Write-Verbose "Fetching Build Insights check for PR #$PR..."
 
     try {
         # Get the head commit SHA for the PR
@@ -487,42 +508,20 @@ function Get-BuildAnalysisKnownIssues {
             return @()
         }
 
-        # Get the Build Analysis check run
-        $checkRuns = gh api "repos/$Repository/commits/$headSha/check-runs" --jq '.check_runs[] | select(.name == "Build Analysis") | .output' 2>&1
-        if ($LASTEXITCODE -ne 0 -or -not $checkRuns) {
-            Write-Verbose "No Build Analysis check found"
+        $report = gh api "repos/$Repository/commits/$headSha/check-runs?check_name=Build%20Insights&filter=latest&per_page=1" --jq '.check_runs[0].output.text // empty' 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Write-Verbose "Failed to get Build Insights check: $report"
+            return @()
+        }
+        if (-not $report) {
+            Write-Verbose "Build Insights check unavailable or has no output text"
             return @()
         }
 
-        $output = $checkRuns | ConvertFrom-Json -ErrorAction SilentlyContinue
-        if (-not $output -or -not $output.text) {
-            Write-Verbose "Build Analysis check has no output text"
-            return @()
-        }
-
-        # Parse known issues from the output text
-        # Format: <a href="https://github.com/dotnet/runtime/issues/117164">Issue Title</a>
-        $knownIssues = @()
-        $issuePattern = '<a href="(https://github\.com/[^/]+/[^/]+/issues/(\d+))">([^<]+)</a>'
-        $issueMatches = [regex]::Matches($output.text, $issuePattern)
-
-        foreach ($match in $issueMatches) {
-            $issueUrl = $match.Groups[1].Value
-            $issueNumber = $match.Groups[2].Value
-            $issueTitle = $match.Groups[3].Value
-
-            # Avoid duplicates
-            if (-not ($knownIssues | Where-Object { $_.Number -eq $issueNumber })) {
-                $knownIssues += @{
-                    Number = $issueNumber
-                    Url = $issueUrl
-                    Title = $issueTitle
-                }
-            }
-        }
+        $knownIssues = @(ConvertFrom-BuildInsightsKnownErrors -Text ($report -join "`n"))
 
         if ($knownIssues.Count -gt 0) {
-            Write-Host "`nBuild Analysis found $($knownIssues.Count) known issue(s):" -ForegroundColor Yellow
+            Write-Host "`nBuild Insights found $($knownIssues.Count) known issue(s):" -ForegroundColor Yellow
             foreach ($issue in $knownIssues) {
                 Write-Host "  - #$($issue.Number): $($issue.Title)" -ForegroundColor Gray
                 Write-Host "    $($issue.Url)" -ForegroundColor DarkGray
@@ -532,7 +531,7 @@ function Get-BuildAnalysisKnownIssues {
         return $knownIssues
     }
     catch {
-        Write-Verbose "Error fetching Build Analysis: $_"
+        Write-Verbose "Error fetching Build Insights: $_"
         return @()
     }
 }
@@ -1196,7 +1195,7 @@ function Search-KnownIssues {
     )
 
     # Search for known issues using the "Known Build Error" label
-    # This label is used by Build Analysis across dotnet repositories
+    # This label is used by Build Insights across dotnet repositories
 
     $knownIssues = @()
 
@@ -1947,7 +1946,7 @@ try {
 
     # Get build ID(s) if using PR number
     $buildIds = @()
-    $knownIssuesFromBuildAnalysis = @()
+    $knownIssuesFromBuildInsights = @()
     $prChangedFiles = @()
     $noBuildReason = $null
     if ($PSCmdlet.ParameterSetName -eq 'PRNumber') {
@@ -1987,8 +1986,8 @@ try {
         }
         $buildIds = @($buildResult.BuildIds)
 
-        # Check Build Analysis for known issues
-        $knownIssuesFromBuildAnalysis = @(Get-BuildAnalysisKnownIssues -PR $PRNumber)
+        # Check Build Insights for known issues
+        $knownIssuesFromBuildInsights = @(Get-BuildInsightsKnownIssues -PR $PRNumber)
 
         # Get changed files for correlation
         $prChangedFiles = @(Get-PRChangedFiles -PR $PRNumber)
@@ -2386,9 +2385,9 @@ if ($buildIds.Count -gt 1) {
     Write-Host "Total failed jobs: $totalFailedJobs" -ForegroundColor Red
     Write-Host "Total local test failures: $totalLocalFailures" -ForegroundColor Red
 
-    if ($knownIssuesFromBuildAnalysis.Count -gt 0) {
-        Write-Host "`nKnown Issues (from Build Analysis):" -ForegroundColor Yellow
-        foreach ($issue in $knownIssuesFromBuildAnalysis) {
+    if ($knownIssuesFromBuildInsights.Count -gt 0) {
+        Write-Host "`nKnown Issues (from Build Insights):" -ForegroundColor Yellow
+        foreach ($issue in $knownIssuesFromBuildInsights) {
             Write-Host "  - #$($issue.Number): $($issue.Title)" -ForegroundColor Gray
             Write-Host "    $($issue.Url)" -ForegroundColor DarkGray
         }
@@ -2415,7 +2414,7 @@ $summary = [ordered]@{
     failedJobDetails = @($allFailedJobDetails)
     failedJobDetailsTruncated = ($allFailedJobNames.Count -gt $allFailedJobDetails.Count)
     canceledJobNames = @($allCanceledJobNames)
-    knownIssues = @($knownIssuesFromBuildAnalysis | ForEach-Object {
+    knownIssues = @($knownIssuesFromBuildInsights | ForEach-Object {
         [ordered]@{ number = $_.Number; title = $_.Title; url = $_.Url }
     })
     prCorrelation = [ordered]@{
@@ -2439,7 +2438,7 @@ if ($prChangedFiles.Count -gt 0 -and $allFailuresForCorrelation.Count -gt 0) {
 # When both exist, SKILL.md "Mixed signals" guidance tells the agent to separate them.
 if (-not $lastBuildJobSummary -and $buildIds.Count -gt 0) {
     $summary.recommendationHint = "REVIEW_REQUIRED"
-} elseif ($knownIssuesFromBuildAnalysis.Count -gt 0) {
+} elseif ($knownIssuesFromBuildInsights.Count -gt 0) {
     $summary.recommendationHint = "KNOWN_ISSUES_DETECTED"
 } elseif ($totalFailedJobs -eq 0 -and $totalLocalFailures -eq 0) {
     $summary.recommendationHint = "BUILD_SUCCESSFUL"

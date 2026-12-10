@@ -29,6 +29,7 @@ dev.azure.com
 # Repos
 github.com/dotnet/arcade
 github.com/dotnet/arcade-skills
+github.com/dotnet/build-insights
 github.com/dotnet/diagnostics
 github.com/dotnet/dnceng
 github.com/dotnet/dotnet
