@@ -1,0 +1,60 @@
+name: pr-docs-check tests
+
+on:
+  pull_request:
+    paths:
+      - 'workflows/pr-docs-check/**'
+      - '.github/workflows/pr-docs-check-orchestrator.yml'
+      - '.github/workflows/pr-docs-check-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'workflows/pr-docs-check/**'
+      - '.github/workflows/pr-docs-check-orchestrator.yml'
+      - '.github/workflows/pr-docs-check-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run helper tests
+        working-directory: workflows/pr-docs-check/tests
+        run: |
+          python3 -m unittest -v
+          node --test test_author_body.cjs
+
+      - name: Install gh-aw
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh extension install github/gh-aw --pin v0.92.0
+
+      - name: Compile fixture consumer in strict mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          consumer="$(mktemp -d)"
+          mkdir -p "$consumer/.github/workflows/shared"
+          cp workflows/pr-docs-check/pr-docs-check.md "$consumer/.github/workflows/shared/pr-docs-check-core.md"
+          cp workflows/pr-docs-check/tests/fixtures/consumer.md "$consumer/.github/workflows/pr-docs-check.md"
+          cd "$consumer"
+          git init -q
+          gh aw compile pr-docs-check --strict --approve
+          lock=.github/workflows/pr-docs-check.lock.yml
+          if grep -nE 'pull_request_target|import-inputs\.' "$lock"; then
+            echo "::error::Compiled lock contains a pull request event trigger or unsubstituted import input."
+            exit 1
+          fi
+          grep -q 'secrets.PRODUCT_DOCS_BOT_CLIENT_ID' "$lock"
+          grep -q 'PR_DOCS_CHECK_DOCS_REPOSITORY: contoso/product-docs' "$lock"
+          grep -qF 'PR_DOCS_CHECK_RELEASE_BRANCH_PATTERN: "^release/(?P<version>[0-9]+\\.0)$"' "$lock"

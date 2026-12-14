@@ -22,6 +22,14 @@ For information about the Agent Skills standard, see [agentskills.io](http://age
 | `dotnet-compliance` | Compliance and security: BinSkim binary scanning and SDL finding analysis. |
 | *(more coming soon)* | Contribute one! See [CONTRIBUTING.md](CONTRIBUTING.md). |
 
+## Shared agentic workflows
+
+Reusable [gh-aw](https://github.github.com/gh-aw/) workflow components live under [`workflows/`](workflows). Consumer repositories import them with a pinned `@ref` instead of copying them.
+
+| Workflow | Description |
+|----------|-------------|
+| [`pr-docs-check`](workflows/pr-docs-check/README.md) | Analyze merged pull requests and open fork-backed draft documentation pull requests, dispatched by a polling orchestrator. |
+
 ## Installation
 
 ### Copilot CLI / Claude Code

@@ -65,7 +65,7 @@ When routing between skills, carry forward what's already been discovered. Pass 
 - **Build ID** and failing job/leg names
 - **Helix job ID** and work item name
 - **Exit code** and crash evidence
-- **Known issue matches** from Build Analysis
+- **Known issue matches** from Build Insights
 
 > ❌ **Don't let skills re-discover what you already know.** If ci-analysis already identified the Helix job ID, pass it to helix-investigation — don't let it re-query the build timeline.
 
