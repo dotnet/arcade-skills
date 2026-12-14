@@ -85,6 +85,7 @@ jobs:
 
           echo "Pool size: ${#PAT_NUMBERS[@]}"
           echo "Selected PAT number ${PAT_NUMBER} (index: ${PAT_INDEX})"
+          echo "::notice title=Copilot PAT pool::Selected COPILOT_PAT_${PAT_NUMBER}"
 
           # Emit a markdown table of the pool entries to the step summary
           {
