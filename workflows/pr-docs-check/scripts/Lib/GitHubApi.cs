@@ -63,6 +63,8 @@ public static class GitHubApi
         return flattened;
     }
 
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
     public static JsonNode? Send(string method, string endpoint, JsonNode body, string? token = null)
     {
         var startInfo = new ProcessStartInfo("gh")
@@ -70,9 +72,9 @@ public static class GitHubApi
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            StandardInputEncoding = Encoding.UTF8,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
+            StandardInputEncoding = Utf8NoBom,
+            StandardOutputEncoding = Utf8NoBom,
+            StandardErrorEncoding = Utf8NoBom,
             UseShellExecute = false,
         };
         startInfo.ArgumentList.Add("api");
