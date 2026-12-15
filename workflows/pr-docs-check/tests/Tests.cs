@@ -324,6 +324,39 @@ Run("ExistingDraftFinder respects create-as-drafts true vs false", () =>
     AssertEqual("matching_pull_request_is_draft", draftBlocked["blocked_reason"]!.GetValue<string>());
 });
 
+Run("PrepareRun refresh skips unchanged on both draft-state mismatches", () =>
+{
+    foreach (var (createAsDrafts, existingIsDraft, expectedReason) in new[]
+    {
+        (false, true, "matching_pull_request_is_draft"),
+        (true, false, "matching_pull_request_is_not_draft"),
+    })
+    {
+        var cfg = MakeConfig(createAsDrafts: createAsDrafts);
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"pr-docs-check-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var docsPr = MakeDocsPr(draft: existingIsDraft);
+            var res = RunPreparer.PrepareRun(
+                "dotnet/aspnetcore",
+                "42",
+                tmpDir,
+                "refresh",
+                "aspnetcore-docs-bot[bot]",
+                sourceApi: ep => ep.EndsWith("/files?per_page=100", StringComparison.Ordinal) ? new JsonArray() : MakeSourcePr(),
+                docsApi: ep => ep.Contains("/pulls?", StringComparison.Ordinal) ? new JsonArray(docsPr.DeepClone()) : docsPr.DeepClone(),
+                settings: cfg);
+            AssertEqual(false, res.Analyze, $"Expected skip for {expectedReason}");
+            Assert(res.Summary.Contains(expectedReason, StringComparison.Ordinal), $"Summary should include {expectedReason}");
+        }
+        finally
+        {
+            Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+});
+
 Run("ExistingDraftFinder blocks ambiguous open PRs and ignores closed or same-repo PRs", () =>
 {
     var cfg = MakeConfig(createAsDrafts: false);

@@ -98,7 +98,7 @@ public static class RunPreparer
                 ? draft["blocked_reason"]!.GetValue<string>()
                 : null;
 
-            if (existingDraft == "skip" || blockedReason == "matching_pull_request_is_not_draft")
+            if (existingDraft == "skip" || blockedReason is "matching_pull_request_is_not_draft" or "matching_pull_request_is_draft")
             {
                 var links = new List<string> { FormatLink(selected["url"]!.GetValue<string>()) };
                 if (draft["other_matching_pull_requests"] is JsonArray others)
