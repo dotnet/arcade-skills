@@ -27,16 +27,22 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
       - name: Run helper tests
         working-directory: workflows/pr-docs-check/tests
-        run: |
-          python3 -m unittest -v
-          node --test test_author_body.cjs
+        env:
+          DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+          DOTNET_NOLOGO: "1"
+        run: dotnet run Tests.cs
 
       - name: Install gh-aw
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh extension install github/gh-aw --pin v0.92.0
+        run: gh extension install github/gh-aw --pin v1.4.8
 
       - name: Compile fixture consumer in strict mode
         env:
@@ -56,5 +62,7 @@ jobs:
             exit 1
           fi
           grep -q 'secrets.PRODUCT_DOCS_BOT_CLIENT_ID' "$lock"
+          grep -q 'secrets.PRODUCT_DOCS_FORK_BOT_CLIENT_ID' "$lock"
           grep -q 'PR_DOCS_CHECK_DOCS_REPOSITORY: contoso/product-docs' "$lock"
-          grep -qF 'PR_DOCS_CHECK_RELEASE_BRANCH_PATTERN: "^release/(?P<version>[0-9]+\\.0)$"' "$lock"
+          grep -q 'PR_DOCS_CHECK_CREATE_AS_DRAFTS: "false"' "$lock"
+          grep -qF 'PR_DOCS_CHECK_RELEASE_BRANCH_PATTERN: "^release/(?<version>[0-9]+\\.0)$"' "$lock"

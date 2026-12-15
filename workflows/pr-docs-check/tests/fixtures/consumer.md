@@ -49,9 +49,12 @@ imports:
       docs-head-repository-name: product-docs-automation
       docs-content-root: docs
       docs-branch-prefix: docs/product-pr-
+      create-as-drafts: false
       marker-id: product-pr-docs-check
-      docs-app-client-id-secret: PRODUCT_DOCS_BOT_CLIENT_ID
-      docs-app-private-key-secret: PRODUCT_DOCS_BOT_PRIVATE_KEY
+      docs-app-client-id: ${{ secrets.PRODUCT_DOCS_BOT_CLIENT_ID }}
+      docs-app-private-key: ${{ secrets.PRODUCT_DOCS_BOT_PRIVATE_KEY }}
+      docs-fork-app-client-id: ${{ secrets.PRODUCT_DOCS_FORK_BOT_CLIENT_ID }}
+      docs-fork-app-private-key: ${{ secrets.PRODUCT_DOCS_FORK_BOT_PRIVATE_KEY }}
       docs-moniker-prefix: product-
       migration-directory: docs/migration/{previous_compact}-to-{version_compact}
       breaking-changes-directory: docs/breaking-changes/{major}
