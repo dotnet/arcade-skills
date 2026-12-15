@@ -1,6 +1,6 @@
 # pr-docs-check
 
-Shared [gh-aw](https://github.github.com/gh-aw/) workflow that analyzes merged source pull requests and opens or refreshes fork-backed **draft** documentation pull requests. Originally built in [dotnet/aspnetcore](https://github.com/dotnet/aspnetcore/blob/main/.github/workflows/pr-docs-check.md) and generalized here per [dotnet/aspnetcore#70321](https://github.com/dotnet/aspnetcore/issues/70321), so every consuming repository uses one reviewed definition.
+Shared [gh-aw](https://github.github.com/gh-aw/) (`v1.4.8+`) workflow that analyzes merged source pull requests and opens or refreshes fork-backed documentation pull requests (ready for review by default, or draft when `create-as-drafts: true`), automatically tagging and requesting review from the engineer who created the source PR. Originally built in [dotnet/aspnetcore](https://github.com/dotnet/aspnetcore/blob/main/.github/workflows/pr-docs-check.md) and generalized here per [dotnet/aspnetcore#70321](https://github.com/dotnet/aspnetcore/issues/70321), so every consuming repository uses one reviewed definition.
 
 ## How it works
 
@@ -24,8 +24,8 @@ The orchestrator treats a pull request as handled when it carries the worker's o
 | Path | Purpose |
 |---|---|
 | `pr-docs-check.md` | Shared gh-aw component (no `on:`). Typed `import-schema` contract, trusted jobs, safe outputs, and the generic prompt. |
-| `scripts/` | Helpers checked out at the pinned `helpers-ref` by trusted jobs: preflight, existing-draft lookup, version resolution, and outcome validation. `config.py` reads consumer identities from `PR_DOCS_CHECK_*` environment variables set by the component. |
-| `tests/` | Python (`unittest`) and Node (`node --test`) tests plus a compile fixture consumer. Run by [`pr-docs-check-tests.yml`](../../.github/workflows/pr-docs-check-tests.yml). |
+| `scripts/` | .NET 10 C# file-based app helpers checked out at the pinned `helpers-ref` by trusted jobs: preflight, existing-PR lookup, version resolution, outcome validation, and author attribution/reviewer tagging. `Lib/Config.cs` reads consumer identities from `PR_DOCS_CHECK_*` environment variables set by the component. |
+| `tests/` | C# file-based test suite (`Tests.cs`) plus a compile fixture consumer. Run by [`pr-docs-check-tests.yml`](../../.github/workflows/pr-docs-check-tests.yml). |
 | [`../../.github/workflows/pr-docs-check-orchestrator.yml`](../../.github/workflows/pr-docs-check-orchestrator.yml) | Reusable `workflow_call` orchestrator. It must live in `.github/workflows` to be callable. |
 
 ## Adopting it in a repository
@@ -65,9 +65,12 @@ imports:
       docs-head-repository-name: AspNetCore.Docs.Automation
       docs-content-root: aspnetcore
       docs-branch-prefix: docs/aspnetcore-pr-
+      create-as-drafts: true
       marker-id: aspnetcore-pr-docs-check
-      docs-app-client-id-secret: ASPNETCORE_DOCS_BOT_CLIENT_ID
-      docs-app-private-key-secret: ASPNETCORE_DOCS_BOT_PRIVATE_KEY
+      docs-app-client-id: ${{ secrets.ASPNETCORE_DOCS_BOT_CLIENT_ID }}
+      docs-app-private-key: ${{ secrets.ASPNETCORE_DOCS_BOT_PRIVATE_KEY }}
+      docs-fork-app-client-id: ${{ secrets.ASPNETCORE_DOCS_FORK_BOT_CLIENT_ID }}
+      docs-fork-app-private-key: ${{ secrets.ASPNETCORE_DOCS_FORK_BOT_PRIVATE_KEY }}
       main-version: "12.0"
       docs-moniker-prefix: aspnetcore-
       migration-directory: aspnetcore/migration/{previous_compact}-to-{version_compact}
@@ -129,12 +132,15 @@ Then:
 | `docs-branch-prefix` | yes | `docs/aspnetcore-pr-` |
 | `docs-title-prefix` | no (`[docs] `) | `[docs] ` |
 | `docs-labels` | no (`[documentation]`) | `[documentation]` |
+| `create-as-drafts` | no (`false`) | `true` (opt-in to draft PRs; defaults to ready-for-review PRs) |
 | `marker-id` | yes | `aspnetcore-pr-docs-check` (keeps existing comment and description markers) |
-| `docs-app-client-id-secret` | yes | `ASPNETCORE_DOCS_BOT_CLIENT_ID` (secret name, not value) |
-| `docs-app-private-key-secret` | yes | `ASPNETCORE_DOCS_BOT_PRIVATE_KEY` |
+| `docs-app-client-id` | yes | `${{ secrets.ASPNETCORE_DOCS_BOT_CLIENT_ID }}` (destination docs App: `Contents: read`, `Pull requests: write`) |
+| `docs-app-private-key` | yes | `${{ secrets.ASPNETCORE_DOCS_BOT_PRIVATE_KEY }}` |
+| `docs-fork-app-client-id` | yes | `${{ secrets.ASPNETCORE_DOCS_FORK_BOT_CLIENT_ID }}` (automation fork App: `Contents: write` on fork only) |
+| `docs-fork-app-private-key` | yes | `${{ secrets.ASPNETCORE_DOCS_FORK_BOT_PRIVATE_KEY }}` |
 | `main-version` | no (`12.0`) | `12.0`; must be one major above the highest `release/*` branch |
-| `release-branch-pattern` | no (`^release/(?P<version>[0-9]+\.0)$`) | default |
-| `milestone-version-pattern` | no (`^(?P<version>[0-9]+\.0)(?:\b\|[- ].*)`) | default |
+| `release-branch-pattern` | no (`^release/(?<version>[0-9]+\.0)$`) | default |
+| `milestone-version-pattern` | no (`^(?<version>[0-9]+\.0)(?:\b\|[- ].*)`) | default |
 | `docs-moniker-prefix` | no (empty, no moniker guidance) | `aspnetcore-` |
 | `migration-directory` | no (empty, follow docs repo conventions) | `aspnetcore/migration/{previous_compact}-to-{version_compact}` |
 | `breaking-changes-directory` | no (empty) | `aspnetcore/breaking-changes/{major}` |
@@ -143,18 +149,20 @@ Then:
 | `helpers-ref` | yes | must match the import's `@ref` |
 | `runs-on` | no (`ubuntu-latest`) | `ubuntu-26.04` |
 
-The docs GitHub App must be installed on both the docs repository and the automation fork with pull-request and contents access, as in aspnetcore today.
+### Least-privilege GitHub App setup
+
+To avoid granting `Contents: write` on the destination docs repository (such as `dotnet/docs`), configure two GitHub Apps:
+
+1. **Destination docs App** (`docs-app-client-id` / `docs-app-private-key`): installed only on `<docs-owner>/<docs-repository-name>` with `Contents: read` and `Pull requests: write`. It never receives `Contents: write`.
+2. **Automation fork App** (`docs-fork-app-client-id` / `docs-fork-app-private-key`): installed only on `<docs-owner>/<docs-head-repository-name>` with `Contents: write`. It is never installed on the destination docs repository.
 
 ## Updating consumers
 
-gh-aw resolves remote imports at compile time and inlines them into each consumer's `.lock.yml`. A change here reaches a consumer only after it bumps the three pinned SHAs and recompiles. That step can be automated with a scheduled update workflow later.
+gh-aw resolves remote imports at compile time and inlines them into each consumer's `.lock.yml`. A change here reaches a consumer only after it bumps the three pinned SHAs and recompiles with `gh aw compile --strict` (`gh-aw` `v1.4.8+`). That step can be automated with a scheduled update workflow later.
 
 ## Local testing
 
 ```bash
 cd workflows/pr-docs-check/tests
-python3 -m unittest -v
-node --test test_author_body.cjs
+dotnet run Tests.cs
 ```
-
-The workspace-evidence test requires `bash` and `jq` and is skipped without them.
