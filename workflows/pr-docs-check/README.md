@@ -149,12 +149,15 @@ Then:
 | `helpers-ref` | yes | must match the import's `@ref` |
 | `runs-on` | no (`ubuntu-latest`) | `ubuntu-26.04` |
 
-### Least-privilege GitHub App setup
+### Author and reviewer notifications
 
-To avoid granting `Contents: write` on the destination docs repository (such as `dotnet/docs`), configure two GitHub Apps:
+When a documentation PR is created or updated, the post-publish step `@mentions` both the human source PR author and the human approving reviewer(s) (falling back to the human merger if no formal approval review exists) in a managed section of the docs PR description. Formal review requests (`requested_reviewers`) and assignments (`assignees`) are attempted individually per user on a best-effort basis — GitHub requires write/triage access on the destination docs repository, so if a community contributor cannot be requested or assigned, the `@mention` is kept, a warning is logged, and the maintainer reviewer is still formally requested and assigned.
 
-1. **Destination docs App** (`docs-app-client-id` / `docs-app-private-key`): installed only on `<docs-owner>/<docs-repository-name>` with `Contents: read` and `Pull requests: write`. It never receives `Contents: write`.
-2. **Automation fork App** (`docs-fork-app-client-id` / `docs-fork-app-private-key`): installed only on `<docs-owner>/<docs-head-repository-name>` with `Contents: write`. It is never installed on the destination docs repository.
+### Automation fork sync and GitHub App setup
+
+Before pushing to the automation fork, `safe_outputs` runs a best-effort `POST /repos/<docs-owner>/<docs-head-repository-name>/merge-upstream` call to keep the fork's `docs-base-branch` synced with upstream. Note that if upstream modified `.github/workflows/**`, syncing via an App token without `Workflows: write` logs a warning and requires a manual **Sync fork** (or granting `Workflows: write` on the fork-only App).
+
+In `gh-aw` `v1.4.8`, `pulls.create` omits `maintainer_can_modify: false`, so GitHub requires the PR-creating token (`docs-token`) to have `Contents: write` on the head fork to grant `fork_collab`. As a temporary workaround until `gh-aw` supports `maintainer_can_modify: false` with split tokens, `safe_outputs` mints `docs-token` for both `<docs-repository-name>` and `<docs-head-repository-name>` with `Contents: write` and `Pull requests: write`. Once `gh-aw` fixes `fork_collab`, `docs-token` can return to strict two-App isolation (`Contents: read` + `Pull requests: write` on `<docs-repository-name>` only, and `Contents: write` on `<docs-head-repository-name>` only).
 
 ## Updating consumers
 
