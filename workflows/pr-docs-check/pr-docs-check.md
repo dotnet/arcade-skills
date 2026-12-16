@@ -59,7 +59,7 @@ import-schema:
   docs-app-client-id:
     type: string
     required: true
-    description: "Secret expression for the destination docs GitHub App client id (Contents: read, Pull requests: write), for example ${{ secrets.DOCS_BOT_CLIENT_ID }}."
+    description: "Secret expression for the destination docs GitHub App client id (installed on both docs-repository-name and docs-head-repository-name with Contents: write and Pull requests: write while gh-aw omits maintainer_can_modify: false), for example ${{ secrets.DOCS_BOT_CLIENT_ID }}."
   docs-app-private-key:
     type: string
     required: true
@@ -472,8 +472,8 @@ safe-outputs:
 
               const isHuman = user => user?.type === 'User' && Boolean(user?.login) && !user.login.endsWith('[bot]');
               const sourceAuthor = isHuman(sourcePr.data.user) ? sourcePr.data.user.login : '';
+              const sourceAuthorKey = sourceAuthor.toLowerCase();
               const reviewerLogins = [];
-              const seen = new Set(sourceAuthor ? [sourceAuthor.toLowerCase()] : []);
               try {
                 const reviews = await github.paginate(github.rest.pulls.listReviews, {
                   owner,
@@ -481,13 +481,23 @@ safe-outputs:
                   pull_number: expectedPrNumber,
                   per_page: 100,
                 });
+                const latestReviewByUser = new Map();
                 for (const review of reviews) {
-                  if (review.state === 'APPROVED' && isHuman(review.user)) {
-                    const key = review.user.login.toLowerCase();
-                    if (!seen.has(key)) {
-                      seen.add(key);
-                      reviewerLogins.push(review.user.login);
-                    }
+                  if (!isHuman(review.user)) {
+                    continue;
+                  }
+                  if (review.state !== 'APPROVED' && review.state !== 'CHANGES_REQUESTED' && review.state !== 'DISMISSED') {
+                    continue;
+                  }
+                  const key = review.user.login.toLowerCase();
+                  if (key === sourceAuthorKey) {
+                    continue;
+                  }
+                  latestReviewByUser.set(key, { login: review.user.login, state: review.state });
+                }
+                for (const { login, state } of latestReviewByUser.values()) {
+                  if (state === 'APPROVED') {
+                    reviewerLogins.push(login);
                   }
                 }
               } catch (error) {
@@ -495,7 +505,7 @@ safe-outputs:
               }
               if (reviewerLogins.length === 0 && isHuman(sourcePr.data.merged_by)) {
                 const merger = sourcePr.data.merged_by.login;
-                if (!seen.has(merger.toLowerCase())) {
+                if (merger.toLowerCase() !== sourceAuthorKey) {
                   reviewerLogins.push(merger);
                 }
               }

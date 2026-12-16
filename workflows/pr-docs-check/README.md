@@ -134,7 +134,7 @@ Then:
 | `docs-labels` | no (`[documentation]`) | `[documentation]` |
 | `create-as-drafts` | no (`false`) | `true` (opt-in to draft PRs; defaults to ready-for-review PRs) |
 | `marker-id` | yes | `aspnetcore-pr-docs-check` (keeps existing comment and description markers) |
-| `docs-app-client-id` | yes | `${{ secrets.ASPNETCORE_DOCS_BOT_CLIENT_ID }}` (destination docs App: `Contents: read`, `Pull requests: write`) |
+| `docs-app-client-id` | yes | `${{ secrets.ASPNETCORE_DOCS_BOT_CLIENT_ID }}` (docs App installed on both destination and fork repos: `Contents: write`, `Pull requests: write` while `gh-aw` omits `maintainer_can_modify: false`) |
 | `docs-app-private-key` | yes | `${{ secrets.ASPNETCORE_DOCS_BOT_PRIVATE_KEY }}` |
 | `docs-fork-app-client-id` | yes | `${{ secrets.ASPNETCORE_DOCS_FORK_BOT_CLIENT_ID }}` (automation fork App: `Contents: write` on fork only) |
 | `docs-fork-app-private-key` | yes | `${{ secrets.ASPNETCORE_DOCS_FORK_BOT_PRIVATE_KEY }}` |
@@ -157,7 +157,7 @@ When a documentation PR is created or updated, the post-publish step `@mentions`
 
 Before pushing to the automation fork, `safe_outputs` runs a best-effort `POST /repos/<docs-owner>/<docs-head-repository-name>/merge-upstream` call to keep the fork's `docs-base-branch` synced with upstream. Note that if upstream modified `.github/workflows/**`, syncing via an App token without `Workflows: write` logs a warning and requires a manual **Sync fork** (or granting `Workflows: write` on the fork-only App).
 
-In `gh-aw` `v1.4.8`, `pulls.create` omits `maintainer_can_modify: false`, so GitHub requires the PR-creating token (`docs-token`) to have `Contents: write` on the head fork to grant `fork_collab`. As a temporary workaround until `gh-aw` supports `maintainer_can_modify: false` with split tokens, `safe_outputs` mints `docs-token` for both `<docs-repository-name>` and `<docs-head-repository-name>` with `Contents: write` and `Pull requests: write`. Once `gh-aw` fixes `fork_collab`, `docs-token` can return to strict two-App isolation (`Contents: read` + `Pull requests: write` on `<docs-repository-name>` only, and `Contents: write` on `<docs-head-repository-name>` only).
+In `gh-aw` `v1.4.8`, `pulls.create` omits `maintainer_can_modify: false`, so GitHub requires the PR-creating token (`docs-token`) to have `Contents: write` on the head fork to grant `fork_collab`. As a temporary workaround until `gh-aw` supports `maintainer_can_modify: false` with split tokens, `safe_outputs` mints `docs-token` for both `<docs-repository-name>` and `<docs-head-repository-name>` with `Contents: write` and `Pull requests: write` — consumers must ensure the App behind `docs-app-client-id` is installed on both repositories with `Contents: write` approved. Once `gh-aw` fixes `fork_collab`, `docs-token` can return to strict two-App isolation (`Contents: read` + `Pull requests: write` on `<docs-repository-name>` only, and `Contents: write` on `<docs-head-repository-name>` only).
 
 ## Updating consumers
 
