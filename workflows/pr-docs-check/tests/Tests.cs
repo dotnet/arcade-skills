@@ -422,7 +422,7 @@ Run("OutcomeValidator requires changed remote head on updated and clean workspac
 });
 
 // --- AuthorBody & reviewer tagging ---
-Run("AuthorBody builds idempotent attribution for draft and ready-for-review PRs", () =>
+Run("AuthorBody builds idempotent attribution for author, reviewers, and draft/ready PRs", () =>
 {
     var original = "Source: dotnet/aspnetcore#42\n\nGenerated explanation\n";
     var readyBody = AuthorBody.Build(original, "User", "contributor", "dotnet/aspnetcore", 42, "aspnetcore-pr-docs-check", "dotnet/aspnetcore", createAsDrafts: false);
@@ -433,16 +433,36 @@ Run("AuthorBody builds idempotent attribution for draft and ready-for-review PRs
     var draftBody = AuthorBody.Build(original, "User", "contributor", "dotnet/aspnetcore", 42, "aspnetcore-pr-docs-check", "dotnet/aspnetcore", createAsDrafts: true);
     Assert(draftBody.Contains("@contributor, this draft documents your source change in dotnet/aspnetcore#42."), "draft wording");
 
-    // Bots are excluded
+    // Author + reviewer(s)
+    var withReviewer = AuthorBody.Build(original, "User", "contributor", "dotnet/aspnetcore", 42, "aspnetcore-pr-docs-check", "dotnet/aspnetcore", createAsDrafts: true, reviewerLogins: ["maintainer", "contributor", "bot[bot]"]);
+    Assert(withReviewer.Contains("@contributor (author) and @maintainer (reviewer), this draft documents the source change in dotnet/aspnetcore#42."), "author + single reviewer wording");
+    AssertEqual(withReviewer, AuthorBody.Build(withReviewer, "User", "contributor", "dotnet/aspnetcore", 42, "aspnetcore-pr-docs-check", "dotnet/aspnetcore", createAsDrafts: true, reviewerLogins: ["maintainer"]));
+
+    var withReviewers = AuthorBody.Build(original, "User", "contributor", "dotnet/aspnetcore", 42, "aspnetcore-pr-docs-check", "dotnet/aspnetcore", createAsDrafts: false, reviewerLogins: ["rev1", "rev2"]);
+    Assert(withReviewers.Contains("@contributor (author) and @rev1, @rev2 (reviewers), this pull request documents the source change in dotnet/aspnetcore#42."), "author + multiple reviewers wording");
+
+    // Bot author with human reviewer still mentions reviewer
+    var botAuthorWithReviewer = AuthorBody.Build(original, "Bot", "dependabot[bot]", "dotnet/aspnetcore", 42, "aspnetcore-pr-docs-check", "dotnet/aspnetcore", createAsDrafts: false, reviewerLogins: ["maintainer"]);
+    Assert(botAuthorWithReviewer.Contains("@maintainer (reviewer), this pull request documents the source change in dotnet/aspnetcore#42."), "reviewer-only wording");
+
+    // ParseLogins deduplicates, ignores bots, and rejects invalid logins
+    var parsed = AuthorBody.ParseLogins(" rev1, REV1 , helper[bot], rev2 ");
+    AssertEqual(2, parsed.Count);
+    AssertEqual("rev1", parsed[0]);
+    AssertEqual("rev2", parsed[1]);
+    AssertThrows<ArgumentException>(() => AuthorBody.ParseLogins("bad/login"));
+
+    // Bots with no human reviewers are excluded
     AssertEqual(original, AuthorBody.Build(original, "Bot", "service[bot]", "dotnet/aspnetcore", 42, "aspnetcore-pr-docs-check", "dotnet/aspnetcore", createAsDrafts: false));
     AssertThrows<ArgumentException>(() => AuthorBody.Build(original + "<!-- aspnetcore-pr-docs-check-author -->", "User", "contributor", "dotnet/aspnetcore", 42, "aspnetcore-pr-docs-check", "dotnet/aspnetcore"));
 });
 
-Run("AuthorBody.ApplyToDocsPr updates description and requests review from source author", () =>
+Run("AuthorBody.ApplyToDocsPr mentions, requests review, and assigns author and reviewers individually", () =>
 {
     var cfg = MakeConfig(createAsDrafts: false);
     var outcome = new JsonObject { ["render_kind"] = "drafted", ["docs_pr_number"] = 9 };
     var docsPr = MakeDocsPr(draft: false);
+    docsPr["assignees"] = new JsonArray();
     var calls = new List<(string Method, string Endpoint, JsonNode Body)>();
     var warnings = new List<string>();
 
@@ -450,38 +470,63 @@ Run("AuthorBody.ApplyToDocsPr updates description and requests review from sourc
         outcome, docsPr, 42, "contributor", "aspnetcore-pr-docs-check", cfg,
         _ => docsPr.DeepClone(),
         (m, e, b) => calls.Add((m, e, b)),
-        w => warnings.Add(w));
+        w => warnings.Add(w),
+        sourceReviewers: ["maintainer"]);
 
-    AssertEqual(2, calls.Count, "PATCH body + POST requested_reviewers");
+    AssertEqual(5, calls.Count, "PATCH body + 2x POST requested_reviewers + 2x POST assignees");
     AssertEqual("PATCH", calls[0].Method);
     AssertEqual("/repos/dotnet/AspNetCore.Docs/pulls/9", calls[0].Endpoint);
-    Assert(calls[0].Body["body"]!.GetValue<string>().Contains("@contributor"), "author mentioned");
-    AssertEqual("POST", calls[1].Method);
+    Assert(calls[0].Body["body"]!.GetValue<string>().Contains("@contributor (author) and @maintainer (reviewer)"), "both mentioned");
     AssertEqual("/repos/dotnet/AspNetCore.Docs/pulls/9/requested_reviewers", calls[1].Endpoint);
     AssertEqual("contributor", calls[1].Body["reviewers"]![0]!.GetValue<string>());
+    AssertEqual("/repos/dotnet/AspNetCore.Docs/issues/9/assignees", calls[2].Endpoint);
+    AssertEqual("contributor", calls[2].Body["assignees"]![0]!.GetValue<string>());
+    AssertEqual("/repos/dotnet/AspNetCore.Docs/pulls/9/requested_reviewers", calls[3].Endpoint);
+    AssertEqual("maintainer", calls[3].Body["reviewers"]![0]!.GetValue<string>());
+    AssertEqual("/repos/dotnet/AspNetCore.Docs/issues/9/assignees", calls[4].Endpoint);
+    AssertEqual("maintainer", calls[4].Body["assignees"]![0]!.GetValue<string>());
     AssertEqual(0, warnings.Count);
 
-    // Non-fatal warning when reviewer request fails (e.g., non-collaborator)
+    // Non-collaborator author failure does not block maintainer reviewer request or assignment
     calls.Clear();
     AuthorBody.ApplyToDocsPr(
         outcome, docsPr, 42, "contributor", "aspnetcore-pr-docs-check", cfg,
         _ => docsPr.DeepClone(),
-        (m, e, b) => { if (m == "POST") throw new InvalidOperationException("HTTP 422"); calls.Add((m, e, b)); },
-        w => warnings.Add(w));
-    AssertEqual(1, warnings.Count);
+        (m, e, b) =>
+        {
+            if (m == "POST" && b.ToJsonString().Contains("contributor", StringComparison.Ordinal))
+                throw new InvalidOperationException("HTTP 422");
+            calls.Add((m, e, b));
+        },
+        w => warnings.Add(w),
+        sourceReviewers: ["maintainer"]);
+    AssertEqual(2, warnings.Count, "warning for review request + warning for assignee on non-collaborator author");
     Assert(warnings[0].Contains("@contributor"), "warning names author");
+    AssertEqual(3, calls.Count, "PATCH body + maintainer reviewer + maintainer assignee succeeded");
 
-    // Skips POST if already requested
-    var alreadyRequestedPr = (JsonObject)docsPr.DeepClone();
-    alreadyRequestedPr["requested_reviewers"] = new JsonArray(new JsonObject { ["login"] = "contributor" });
+    // Skips POST if already requested and assigned
+    var alreadySetPr = (JsonObject)docsPr.DeepClone();
+    alreadySetPr["requested_reviewers"] = new JsonArray(new JsonObject { ["login"] = "contributor" }, new JsonObject { ["login"] = "maintainer" });
+    alreadySetPr["assignees"] = new JsonArray(new JsonObject { ["login"] = "contributor" }, new JsonObject { ["login"] = "maintainer" });
     calls.Clear();
     AuthorBody.ApplyToDocsPr(
-        outcome, alreadyRequestedPr, 42, "contributor", "aspnetcore-pr-docs-check", cfg,
-        _ => alreadyRequestedPr.DeepClone(),
+        outcome, alreadySetPr, 42, "contributor", "aspnetcore-pr-docs-check", cfg,
+        _ => alreadySetPr.DeepClone(),
         (m, e, b) => calls.Add((m, e, b)),
-        _ => { });
-    AssertEqual(1, calls.Count, "only PATCH body, no duplicate review request");
+        _ => { },
+        sourceReviewers: ["maintainer"]);
+    AssertEqual(1, calls.Count, "only PATCH body, no duplicate review requests or assignees");
     AssertEqual("PATCH", calls[0].Method);
+
+    // Bot author still notifies human reviewer
+    calls.Clear();
+    AuthorBody.ApplyToDocsPr(
+        outcome, docsPr, 42, "", "aspnetcore-pr-docs-check", cfg,
+        _ => docsPr.DeepClone(),
+        (m, e, b) => calls.Add((m, e, b)),
+        _ => { },
+        sourceReviewers: ["maintainer"]);
+    AssertEqual(3, calls.Count, "PATCH body + maintainer reviewer + maintainer assignee");
 
     // Rejects changed PR identity
     var changedPr = (JsonObject)docsPr.DeepClone();
@@ -494,7 +539,7 @@ Run("AuthorBody.ApplyToDocsPr updates description and requests review from sourc
 });
 
 // --- Workflow policy invariants ---
-Run("Workflow policy: no pull_request triggers, two-App fork isolation, create-as-drafts default false, gh-aw v1.4.8", () =>
+Run("Workflow policy: no pull_request triggers, scoped tokens, fork sync, create-as-drafts default false, gh-aw v1.4.8", () =>
 {
     var core = File.ReadAllText(coreWorkflowPath);
     var frontmatter = core.Split("\n---\n", 2)[0];
@@ -506,16 +551,18 @@ Run("Workflow policy: no pull_request triggers, two-App fork isolation, create-a
         Assert(!Regex.IsMatch(text, @"(?m)^\s+pull_request(?:_target)?:"), $"{name} must not have pull_request trigger");
     Assert(!Regex.IsMatch(frontmatter, @"(?m)^on:"), "core must not define on:");
 
-    // Two-App separation: destination App never requests permission-contents: write
-    var tokenSteps = Regex.Matches(frontmatter, @"uses: actions/create-github-app-token@v3\.4\.0\n((?:\s+.+\n)+?)(?=\s+- name:|\s{0,2}\S)");
-    Assert(tokenSteps.Count >= 5, $"Expected at least 5 create-github-app-token@v3.4.0 steps, found {tokenSteps.Count}");
+    // Token scoping: non-safe_outputs destination tokens never request permission-contents: write or fork access;
+    // fork App tokens only target docs-head-repository-name.
+    var tokenSteps = Regex.Matches(frontmatter, @"- name: ([^\n]+)\n\s+id: ([^\n]+)\n\s+uses: actions/create-github-app-token@v3\.4\.0\n((?:\s+.+\n)+?)(?=\s+- name:|\s{0,2}\S)");
+    Assert(tokenSteps.Count >= 4, $"Expected at least 4 named create-github-app-token@v3.4.0 steps, found {tokenSteps.Count}");
     foreach (Match m in tokenSteps)
     {
-        var block = m.Groups[1].Value;
-        if (block.Contains("docs-app-client-id", StringComparison.Ordinal))
+        var stepId = m.Groups[2].Value.Trim();
+        var block = m.Groups[3].Value;
+        if (block.Contains("docs-app-client-id", StringComparison.Ordinal) && stepId != "docs-token")
         {
-            Assert(!block.Contains("permission-contents: write", StringComparison.Ordinal), "Destination docs App must NEVER request permission-contents: write");
-            Assert(!block.Contains("docs-head-repository-name", StringComparison.Ordinal), "Destination docs App must not target the fork repo");
+            Assert(!block.Contains("permission-contents: write", StringComparison.Ordinal), $"{stepId} must not request permission-contents: write");
+            Assert(!block.Contains("docs-head-repository-name", StringComparison.Ordinal), $"{stepId} must not target the fork repo");
         }
         if (block.Contains("docs-fork-app-client-id", StringComparison.Ordinal))
         {
@@ -523,6 +570,10 @@ Run("Workflow policy: no pull_request triggers, two-App fork isolation, create-a
             Assert(!block.Contains("docs-repository-name", StringComparison.Ordinal), "Fork App must NEVER target docs-repository-name");
         }
     }
+
+    // Best-effort automation fork merge-upstream sync in safe_outputs
+    Assert(frontmatter.Contains("/merge-upstream", StringComparison.Ordinal), "safe_outputs must sync automation fork via merge-upstream");
+    Assert(frontmatter.Contains("--source-reviewers", StringComparison.Ordinal), "notify-source-pr must pass --source-reviewers to author_body.cs");
 
     // create-as-drafts defaults to false and is wired to create-pull-request.draft
     Assert(frontmatter.Contains("draft: ${{ github.aw.import-inputs.create-as-drafts }}", StringComparison.Ordinal), "draft must be wired to create-as-drafts");
