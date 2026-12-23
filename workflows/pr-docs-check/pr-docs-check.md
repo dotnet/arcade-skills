@@ -151,10 +151,12 @@ tools:
     min-integrity: merged
     allowed-repos:
       - "${{ github.aw.import-inputs.source-repository }}"
-  # Keep this list to what the analysis needs. Avoid entries that can write files or run other
-  # commands, such as `git:*`, `find` (-exec), and `sed` (-i, e). gh-aw adds its default read-only
-  # commands and the git subcommands that the pull request safe outputs need.
-  bash: [cat, grep, head, jq, mkdir, "git diff:*", "git log:*", "git show:*"]
+  # Keep this list to what the analysis needs. The agent doesn't run git; trusted steps do.
+  # Don't add entries that can write files or run other commands: `git` subcommands with `:*`
+  # accept any argument (for example `git diff --output=<path>`), `find` has `-exec`, and `sed`
+  # has `-i` and `e`. gh-aw adds its own entries on top of this list, including its default
+  # commands, `gh:*`, the git subcommands that the pull request safe outputs need, and `write`.
+  bash: [cat, grep, head, jq, mkdir]
 
 network:
   allowed:
