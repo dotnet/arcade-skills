@@ -151,7 +151,10 @@ tools:
     min-integrity: merged
     allowed-repos:
       - "${{ github.aw.import-inputs.source-repository }}"
-  bash: [cat, find, git, grep, head, jq, mkdir, sed]
+  # Keep this list to what the analysis needs. Avoid entries that can write files or run other
+  # commands, such as `git:*`, `find` (-exec), and `sed` (-i, e). gh-aw adds its default read-only
+  # commands and the git subcommands that the pull request safe outputs need.
+  bash: [cat, grep, head, jq, mkdir, "git diff:*", "git log:*", "git show:*"]
 
 network:
   allowed:

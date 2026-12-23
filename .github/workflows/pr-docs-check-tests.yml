@@ -66,3 +66,8 @@ jobs:
           grep -q 'PR_DOCS_CHECK_DOCS_REPOSITORY: contoso/product-docs' "$lock"
           grep -q 'PR_DOCS_CHECK_CREATE_AS_DRAFTS: "false"' "$lock"
           grep -qF 'PR_DOCS_CHECK_RELEASE_BRANCH_PATTERN: "^release/(?<version>[0-9]+\\.0)$"' "$lock"
+          if grep -nE '^ *# --allow-tool shell\((git:\*|find|sed|:\*|\*)\)$' "$lock"; then
+            echo "::error::Compiled lock allows a shell command that can write files or run other commands."
+            exit 1
+          fi
+          grep -qF '# --allow-tool shell(git diff:*)' "$lock"
