@@ -204,6 +204,48 @@ safe-outputs:
         --expected-existing-draft "${RUNNER_TEMP}/pr-docs-check-context/existing-draft.json"
         --source-preflight "${RUNNER_TEMP}/pr-docs-check-context/source-preflight.json"
         --workspace-evidence "${RUNNER_TEMP}/pr-docs-check-workspace/workspace-evidence.json"
+    - name: Recover docs checkout ancestry for new pull requests
+      env:
+        GH_AW_AGENT_OUTPUT: ${{ steps.setup-agent-output-env.outputs.GH_AW_AGENT_OUTPUT }}
+        GH_TOKEN: ${{ steps.docs-token.outputs.token }}
+      run: |
+        set -euo pipefail
+        if jq -e 'any(.items[]?; .type == "create_pull_request")' "${GH_AW_AGENT_OUTPUT}" > /dev/null; then
+          :
+        elif [ "$?" -eq 1 ]; then
+          exit 0
+        else
+          echo "::error::Unable to read the validated safe outputs."
+          exit 1
+        fi
+        EVIDENCE_DIR="${RUNNER_TEMP}/pr-docs-check-workspace"
+        if ! jq -er '.checkout_base_sha | select(type == "string" and length == 40 and test("^[0-9a-f]{40}$"))' \
+            "${EVIDENCE_DIR}/workspace-evidence.json" > "${EVIDENCE_DIR}/checkout-base-sha"; then
+          echo "::error::Missing or invalid trusted docs checkout base SHA for a new pull request."
+          exit 1
+        fi
+        IFS= read -r CHECKOUT_BASE_SHA < "${EVIDENCE_DIR}/checkout-base-sha"
+        BASE_REF="refs/remotes/origin/${PR_DOCS_CHECK_DOCS_BASE_BRANCH}"
+        git rev-parse --verify "${BASE_REF}^{commit}" > /dev/null
+        if git rev-parse --quiet --verify "${CHECKOUT_BASE_SHA}^{commit}" > /dev/null &&
+            git merge-base --is-ancestor "${CHECKOUT_BASE_SHA}" "${BASE_REF}"; then
+          exit 0
+        fi
+        # The bundle prerequisite must be connected to the base ref for signed commit replay.
+        for DEPTH in 50 150 300; do
+          if [ ! -s .git/shallow ]; then
+            break
+          fi
+          git -c credential.helper= -c "credential.helper=!gh auth git-credential" \
+            fetch --no-tags --deepen="${DEPTH}" origin \
+            "+refs/heads/${PR_DOCS_CHECK_DOCS_BASE_BRANCH}:${BASE_REF}"
+          if git rev-parse --quiet --verify "${CHECKOUT_BASE_SHA}^{commit}" > /dev/null &&
+              git merge-base --is-ancestor "${CHECKOUT_BASE_SHA}" "${BASE_REF}"; then
+            exit 0
+          fi
+        done
+        echo "::error::Docs checkout base ${CHECKOUT_BASE_SHA} is not an ancestor of ${BASE_REF} after bounded deepening (up to 500 additional generations). Rerun the workflow against the current docs base."
+        exit 1
     - name: Sync automation fork with upstream
       env:
         GH_TOKEN: ${{ steps.fork-token.outputs.token }}
@@ -718,6 +760,7 @@ pre-agent-steps:
       repositories: "${{ github.aw.import-inputs.docs-head-repository-name }}"
       permission-contents: read
   - name: Check out the trusted existing draft head
+    id: docs-checkout
     env:
       GH_TOKEN: ${{ steps.docs-fork-token.outputs.token }}
       EXPECTED_DOCS_HEAD_SHA: ${{ needs.docs_context.outputs.head_sha }}
@@ -737,12 +780,16 @@ pre-agent-steps:
           echo "::error::The docs draft head changed after lookup."
           exit 1
         fi
+      else
+        CHECKOUT_BASE_SHA="$(git rev-parse HEAD)"
+        echo "checkout_base_sha=${CHECKOUT_BASE_SHA}" >> "${GITHUB_OUTPUT}"
       fi
 
 post-steps:
   - name: Record workspace evidence after analysis
     env:
       EXPECTED_DOCS_HEAD_SHA: ${{ needs.docs_context.outputs.head_sha }}
+      CHECKOUT_BASE_SHA: ${{ steps.docs-checkout.outputs.checkout_base_sha }}
     run: |
       set -euo pipefail
       # The agent runtime creates an untracked .local/ directory in the workspace; it is never published.
@@ -757,7 +804,8 @@ post-steps:
       fi
       mkdir -p "${RUNNER_TEMP}/pr-docs-check-workspace"
       jq -n --arg base_sha "${EXPECTED_DOCS_HEAD_SHA}" --arg head_sha "$(git rev-parse HEAD)" \
-        --argjson clean "${CLEAN}" '{base_sha: $base_sha, head_sha: $head_sha, clean: $clean}' \
+        --arg checkout_base_sha "${CHECKOUT_BASE_SHA}" --argjson clean "${CLEAN}" \
+        '{base_sha: $base_sha, head_sha: $head_sha, clean: $clean, checkout_base_sha: $checkout_base_sha}' \
         > "${RUNNER_TEMP}/pr-docs-check-workspace/workspace-evidence.json"
   - name: Preserve trusted workspace evidence
     uses: actions/upload-artifact@v7.0.2
