@@ -591,5 +591,41 @@ Run("Workflow policy: no pull_request triggers, scoped tokens, fork sync, create
     Assert(ciTests.Contains("--pin v1.4.8", StringComparison.Ordinal), "CI must pin gh-aw v1.4.8");
 });
 
+Run("Workflow policy: new docs PR replay uses the trusted pre-agent base and bounded ancestry recovery", () =>
+{
+    var core = File.ReadAllText(coreWorkflowPath);
+    var checkout = core.Split("\n  - name: Check out the trusted existing draft head\n", 2)[1]
+        .Split("\npost-steps:\n", 2)[0];
+    var evidence = core.Split("\n  - name: Record workspace evidence after analysis\n", 2)[1]
+        .Split("\n  - name: Preserve trusted workspace evidence\n", 2)[0];
+    Assert(checkout.Contains("id: docs-checkout", StringComparison.Ordinal) &&
+        Regex.IsMatch(checkout, @"else\s+CHECKOUT_BASE_SHA=""\$\(git rev-parse HEAD\)""\s+echo ""checkout_base_sha=\$\{CHECKOUT_BASE_SHA\}"" >> ""\$\{GITHUB_OUTPUT\}"""),
+        "Capture the new-PR base in a runner step output before the agent, not from the agent's final HEAD");
+    Assert(evidence.Contains("CHECKOUT_BASE_SHA: ${{ steps.docs-checkout.outputs.checkout_base_sha }}", StringComparison.Ordinal) &&
+        evidence.Contains("checkout_base_sha: $checkout_base_sha", StringComparison.Ordinal) &&
+        evidence.Contains("--arg base_sha \"${EXPECTED_DOCS_HEAD_SHA}\"", StringComparison.Ordinal),
+        "Record the checkout base separately without changing the existing draft evidence base");
+
+    var safeOutputs = core.Split("\nsafe-outputs:\n", 2)[1].Split("\n  create-pull-request:", 2)[0];
+    const string recoveryStep = "\n    - name: Recover docs checkout ancestry for new pull requests\n";
+    var recovery = safeOutputs.Split(recoveryStep, 2)[1].Split("\n    - name:", 2)[0];
+    Assert(safeOutputs.IndexOf("--workspace-evidence", StringComparison.Ordinal) <
+        safeOutputs.IndexOf(recoveryStep, StringComparison.Ordinal),
+        "Recover ancestry only after validating the safe outputs against trusted artifacts");
+    Assert(recovery.Contains("any(.items[]?; .type == \"create_pull_request\")", StringComparison.Ordinal) &&
+        recovery.Contains("'.checkout_base_sha | select(", StringComparison.Ordinal),
+        "Only a new PR needs ancestry recovery; use the trusted evidence artifact");
+    var ancestryCheck = "git merge-base --is-ancestor \"${CHECKOUT_BASE_SHA}\" \"${BASE_REF}\"";
+    var boundedFetch = "for DEPTH in 50 150 300; do";
+    Assert(recovery.Contains(ancestryCheck, StringComparison.Ordinal) &&
+        recovery.IndexOf(ancestryCheck, StringComparison.Ordinal) < recovery.IndexOf(boundedFetch, StringComparison.Ordinal) &&
+        recovery.LastIndexOf(ancestryCheck, StringComparison.Ordinal) > recovery.IndexOf(boundedFetch, StringComparison.Ordinal),
+        "Check ancestry before fetching and again after each deepen");
+    Assert(recovery.Contains("fetch --no-tags --deepen=\"${DEPTH}\" origin", StringComparison.Ordinal) &&
+        recovery.Contains("\"+refs/heads/${PR_DOCS_CHECK_DOCS_BASE_BRANCH}:${BASE_REF}\"", StringComparison.Ordinal) &&
+        !core.Contains("allow-full-history-fetch: true", StringComparison.Ordinal),
+        "Deepen only the configured docs base ref, never opt in to full-history recovery");
+});
+
 Console.WriteLine($"\nResult: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
